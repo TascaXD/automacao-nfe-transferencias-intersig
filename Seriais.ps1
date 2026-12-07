@@ -64,17 +64,24 @@ $grid.Columns['product'].MinimumWidth = 130
 $grid.Columns['product'].DefaultCellStyle.WrapMode = 'True'
 $layout.Controls.Add($grid, 0, 1)
 
+$serialHeader = [System.Windows.Forms.Panel]::new()
+$serialHeader.Dock = 'Fill'
 $detail = [System.Windows.Forms.Label]::new()
 $detail.Text = 'Seriais do item selecionado'
 $detail.Dock = 'Fill'
 $detail.TextAlign = 'MiddleLeft'
-$layout.Controls.Add($detail, 0, 2)
+$copy = [System.Windows.Forms.Button]::new()
+$copy.Text = 'Copiar serial selecionado'
+$copy.AutoSize = $true
+$copy.Dock = 'Right'
+$copy.Enabled = $false
+$serialHeader.Controls.Add($detail)
+$serialHeader.Controls.Add($copy)
+$layout.Controls.Add($serialHeader, 0, 2)
 
-$serialList = [System.Windows.Forms.TextBox]::new()
-$serialList.ReadOnly = $true
-$serialList.Multiline = $true
-$serialList.ScrollBars = 'Both'
-$serialList.WordWrap = $false
+$serialList = [System.Windows.Forms.ListBox]::new()
+$serialList.HorizontalScrollbar = $true
+$serialList.IntegralHeight = $false
 $serialList.Dock = 'Fill'
 $serialList.Font = [System.Drawing.Font]::new('Consolas', 11)
 $layout.Controls.Add($serialList, 0, 3)
@@ -95,15 +102,41 @@ $layout.Controls.Add($footer, 0, 4)
 
 $grid.add_CurrentCellChanged({
     $item = if ($grid.CurrentRow) { $grid.CurrentRow.Tag }
-    $serialList.Clear()
+    $serialList.Items.Clear()
+    $copy.Enabled = $false
+    $copy.Text = 'Copiar serial selecionado'
     $detail.Text = 'Seriais do item selecionado'
     if ($item) {
-        $serialList.Lines = [string[]]$item.Serials
+        $serialList.Items.AddRange([object[]]$item.Serials)
         $detail.Text = if ($item.Issues.Count) {
             'Item {0} — {1}' -f $item.Code, ($item.Issues -join ' · ')
         }
         else {
             'Item {0} — {1}' -f $item.Code, $item.Status
+        }
+        if ($item.CanFill) { $serialList.SelectedIndex = 0 }
+    }
+})
+
+$serialList.add_SelectedIndexChanged({
+    $item = if ($grid.CurrentRow) { $grid.CurrentRow.Tag }
+    $copy.Enabled = $item.CanFill -and $serialList.SelectedIndex -ge 0
+    $copy.Text = 'Copiar serial selecionado'
+})
+
+$copy.add_Click({
+    $item = if ($grid.CurrentRow) { $grid.CurrentRow.Tag }
+    if ($item.CanFill -and $serialList.SelectedIndex -ge 0) {
+        try {
+            [System.Windows.Forms.Clipboard]::SetText(
+                [string]$serialList.SelectedItem, [System.Windows.Forms.TextDataFormat]::UnicodeText
+            )
+            $copy.Text = 'Serial copiado'
+        }
+        catch {
+            [void][System.Windows.Forms.MessageBox]::Show($form,
+                'A área de transferência está indisponível. Tente copiar novamente.',
+                'Falha ao copiar', 'OK', 'Warning')
         }
     }
 })
