@@ -32,12 +32,14 @@ function Send-SeriesPilotKey {
     [System.Windows.Forms.SendKeys]::SendWait($Key)
 }
 
-function Open-SeriesPilotEditor {
+function Open-SeriesPilotSelectedEditor {
     param($Session)
 
-    Send-SeriesPilotKey $Session $Session.Grid '{F2}'
-    if (-not (Wait-SeriesPilotStep { [IntersigSeriesPilot]::HasEditorFocus($Session) })) {
-        throw 'O Vendas não abriu a edição da célula Série.'
+    if (-not [IntersigSeriesPilot]::HasEditorFocus($Session)) {
+        Send-SeriesPilotKey $Session $Session.Grid '{F2}'
+        if (-not (Wait-SeriesPilotStep { [IntersigSeriesPilot]::HasEditorFocus($Session) })) {
+            throw 'O Vendas não abriu a próxima linha. Confira se há uma linha vazia visível para cada serial.'
+        }
     }
     Get-SeriesPilotEditor $Session
 }
@@ -59,41 +61,62 @@ function Confirm-SeriesPilotValue {
 }
 
 function Invoke-IntersigSeriesPilot {
-    param($Item)
+    param($Item, [bool]$AddRows)
 
     if (-not (Test-SeriesPilotItem $Item)) { throw 'O item selecionado não está apto para preenchimento.' }
     $confirmed = [System.Collections.Generic.List[string]]::new()
     $pending = $null
     $clipboardCaptured = $false
+    $step = 'localizar a primeira célula'
     try {
         Initialize-SeriesPilot
         $session = [IntersigSeriesPilot]::Capture($Item.Code)
         $cell = Get-SeriesPilotEditor $session
+        if ($AddRows -and $Item.Serials.Count -gt 1) {
+            $step = 'inserir as linhas'
+            [IntersigSeriesPilot]::AddEmptyRows($session, $cell, $Item.Serials.Count - 1)
+            $step = 'voltar à primeira linha'
+            if (-not [IntersigSeriesPilot]::HasEditorFocus($session) -or
+                -not [IntersigSeriesPilot]::IsSamePosition($cell, (Get-SeriesPilotEditor $session))) {
+                [IntersigSeriesPilot]::SelectCell($session, $cell)
+            }
+            $first = Open-SeriesPilotSelectedEditor $session
+            [IntersigSeriesPilot]::RequireSamePosition($cell, $first)
+            $cell = $first
+        }
         $clipboard = [System.Windows.Forms.Clipboard]::GetDataObject()
         $clipboardCaptured = $true
 
         foreach ($serial in $Item.Serials) {
+            $line = $confirmed.Count + 1
             if ($confirmed.Count) {
-                Send-SeriesPilotKey $session $session.Grid '{DOWN}'
-                $next = Open-SeriesPilotEditor $session
+                $step = "abrir a linha $line"
+                [IntersigSeriesPilot]::SelectNextCell($session, $cell)
+                $next = Open-SeriesPilotSelectedEditor $session
                 [IntersigSeriesPilot]::RequireNextCell($cell, $next)
                 $cell = $next
             }
 
-            if ([IntersigSeriesPilot]::ReadText($session, $cell).Length) {
-                throw 'A célula já contém um valor. Confira a grade antes de continuar.'
-            }
+            $step = "preencher a linha $line"
             $pending = $serial
-            [IntersigSeriesPilot]::Insert($session, $cell, $serial)
+            $current = [IntersigSeriesPilot]::ReadText($session, $cell)
+            if ($current.Length -eq 0) {
+                [IntersigSeriesPilot]::Insert($session, $cell, $serial)
+            }
+            elseif (-not [string]::Equals($current, $serial, [StringComparison]::Ordinal)) {
+                throw 'A célula contém um serial diferente. Confira a grade antes de continuar.'
+            }
             if (-not [string]::Equals([IntersigSeriesPilot]::ReadText($session, $cell),
                 $serial, [StringComparison]::Ordinal)) {
                 throw 'O editor do Vendas não recebeu o serial completo.'
             }
 
+            $step = "confirmar a edição da linha $line"
             Send-SeriesPilotKey $session $cell.Handle '{ENTER}'
             if (-not (Wait-SeriesPilotStep { -not [IntersigSeriesPilot]::HasEditorFocus($session) })) {
                 throw 'O Vendas manteve a célula em edição.'
             }
+            $step = "conferir o serial na linha $line"
             Confirm-SeriesPilotValue $session $cell $serial
             $confirmed.Add($serial)
             $pending = $null
@@ -102,7 +125,11 @@ function Invoke-IntersigSeriesPilot {
     catch {
         $values = if ($confirmed.Count) { $confirmed -join ', ' } else { 'nenhum' }
         $detail = if ($pending) { " Confira $pending na grade antes de repetir." }
-        throw "$($_.Exception.GetBaseException().Message) Confirmados: $values.$detail"
+        $failure = $_.Exception
+        if ($failure -is [System.Management.Automation.MethodInvocationException] -and $failure.InnerException) {
+            $failure = $failure.InnerException
+        }
+        throw "$($failure.Message) Etapa: $step. Confirmados: $values.$detail"
     }
     finally {
         if ($clipboardCaptured) {

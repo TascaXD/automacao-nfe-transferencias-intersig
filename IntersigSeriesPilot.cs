@@ -2,7 +2,9 @@
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -65,6 +67,9 @@ public static class IntersigSeriesPilot
 
     [DllImport("user32.dll")]
     private static extern bool IsChild(IntPtr parent, IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetParent(IntPtr window);
 
     [DllImport("user32.dll")]
     private static extern bool EnumChildWindows(IntPtr parent, WindowCallback callback, IntPtr state);
@@ -189,6 +194,18 @@ public static class IntersigSeriesPilot
             throw new InvalidOperationException("A próxima linha visível da mesma coluna Série não foi confirmada.");
     }
 
+    public static void RequireSamePosition(Cell previous, Cell current)
+    {
+        if (!IsSamePosition(previous, current))
+            throw new InvalidOperationException("A posição da primeira célula mudou ao inserir as linhas.");
+    }
+
+    public static bool IsSamePosition(Cell previous, Cell current)
+    {
+        return previous.Area.Left == current.Area.Left && previous.Area.Top == current.Area.Top &&
+            previous.Area.Right == current.Area.Right && previous.Area.Bottom == current.Area.Bottom;
+    }
+
     private static void RequireCell(Session session, Cell cell)
     {
         var active = RequireEditor(session);
@@ -201,9 +218,14 @@ public static class IntersigSeriesPilot
     public static string ReadText(Session session, Cell cell)
     {
         RequireCell(session, cell);
+        return ReadControlText(cell.Handle);
+    }
+
+    private static string ReadControlText(IntPtr control)
+    {
         var text = new StringBuilder(1024);
         UIntPtr result;
-        CheckSend(Send(cell.Handle, 0x000D, (IntPtr)text.Capacity, text, 3, 500, out result));
+        CheckSend(Send(control, 0x000D, (IntPtr)text.Capacity, text, 3, 500, out result));
         return text.ToString();
     }
 
@@ -218,21 +240,82 @@ public static class IntersigSeriesPilot
 
     public static void SelectCell(Session session, Cell cell)
     {
-        Focus(session);
-        var point = new Point
+        Click(session, session.Grid, CenterOf(cell));
+    }
+
+    public static void SelectNextCell(Session session, Cell previous)
+    {
+        RequireFocus(session, session.Grid);
+        var point = CenterOf(previous);
+        point.Y += previous.Area.Bottom - previous.Area.Top + 2;
+        Click(session, session.Grid, point);
+    }
+
+    public static void AddEmptyRows(Session session, Cell first, int count)
+    {
+        if (count < 1) return;
+        if (ReadText(session, first).Length != 0)
+            throw new InvalidOperationException("Para criar linhas, comece com uma única célula Série vazia.");
+
+        // Inserir linhas is a Delphi graphic control without its own HWND. These
+        // offsets come from this Vendas build's form resource at 96 DPI.
+        const string expectedLayout = "01648fa4b1a98b618522017836124b73b7b6b8417034804067baac2c0585c83a";
+        using (var process = Process.GetProcessById((int)session.ProcessId))
+        using (var stream = File.OpenRead(process.MainModule.FileName))
+        using (var sha256 = SHA256.Create())
+        {
+            var hash = BitConverter.ToString(sha256.ComputeHash(stream)).Replace("-", "");
+            if (!string.Equals(hash, expectedLayout, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("A versão do Vendas mudou. Use linhas já preparadas até conferir o botão Inserir linhas.");
+        }
+
+        var spinners = new List<IntPtr>();
+        EnumChildWindows(session.Window, (child, state) =>
+        {
+            if (WindowClass(child) == "TJvSpinEdit") spinners.Add(child);
+            return true;
+        }, IntPtr.Zero);
+        if (spinners.Count != 1)
+            throw new InvalidOperationException("O campo de quantidade do botão Inserir linhas não foi identificado.");
+
+        var spinner = spinners[0];
+        var panel = GetParent(spinner);
+        Bounds area;
+        if (WindowClass(panel) != "TPanel" || !IsChild(session.Window, panel) ||
+            !GetWindowRect(spinner, out area) || area.Bottom <= area.Top)
+            throw new InvalidOperationException("A posição do botão Inserir linhas não foi confirmada.");
+
+        var offset = (int)Math.Round(56.0 * (area.Bottom - area.Top) / 22);
+        var button = new Point { X = area.Left - offset, Y = (area.Top + area.Bottom) / 2 };
+        for (var row = 0; row < count; row++)
+        {
+            Focus(session);
+            if (ReadControlText(spinner).Trim() != "1")
+                throw new InvalidOperationException("O campo ao lado de Inserir linhas precisa indicar 1.");
+            Click(session, panel, button);
+        }
+    }
+
+    private static Point CenterOf(Cell cell)
+    {
+        return new Point
         {
             X = (cell.Area.Left + cell.Area.Right) / 2,
             Y = (cell.Area.Top + cell.Area.Bottom) / 2
         };
-        if (WindowFromPoint(point) != session.Grid || !ScreenToClient(session.Grid, ref point))
-            throw new InvalidOperationException("A posição da célula na grade mudou após a edição.");
+    }
+
+    private static void Click(Session session, IntPtr control, Point point)
+    {
+        Focus(session);
+        if (WindowFromPoint(point) != control || !ScreenToClient(control, ref point))
+            throw new InvalidOperationException("A posição do controle no Vendas mudou durante o preenchimento.");
 
         var coordinates = (IntPtr)((point.Y << 16) | (point.X & 0xffff));
         UIntPtr result;
-        CheckSend(Send(session.Grid, 0x0201, (IntPtr)1, coordinates, 3, 500, out result));
+        CheckSend(Send(control, 0x0201, (IntPtr)1, coordinates, 3, 500, out result));
         Focus(session);
-        CheckSend(Send(session.Grid, 0x0202, IntPtr.Zero, coordinates, 3, 500, out result));
-        RequireFocus(session, session.Grid);
+        CheckSend(Send(control, 0x0202, IntPtr.Zero, coordinates, 3, 500, out result));
     }
 
     private static void CheckSend(IntPtr status)
