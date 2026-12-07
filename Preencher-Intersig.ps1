@@ -1,13 +1,11 @@
 ﻿function Test-SeriesPilotItem {
     param($Item)
-    return $null -ne $Item -and $Item.CanFill -and $Item.Code -match '^[0-9]+$' -and
-        $Item.Serials.Count -gt 0 -and $Item.Serials.Count -eq $Item.Quantity -and
-        @($Item.Serials | Where-Object { $_ -match '[\x00-\x1f\x7f]' }).Count -eq 0
+    return $null -ne $Item -and $Item.CanUseSerials -and $Item.Code -cmatch '\A[0-9]+\z'
 }
 
 function Initialize-SeriesPilot {
     if ('IntersigSeriesPilot' -as [type]) { return }
-    Add-Type -Path (Join-Path $PSScriptRoot 'IntersigSeriesPilot.cs')
+    Add-Type -Path (Join-Path $PSScriptRoot 'IntersigSeriesPilot.cs') -ReferencedAssemblies System.dll, System.Drawing.dll
 }
 
 function Get-SeriesPilotEditor {
@@ -61,16 +59,18 @@ function Confirm-SeriesPilotValue {
 }
 
 function Invoke-IntersigSeriesPilot {
-    param($Item)
+    param($Item, [string]$OrderNumber)
 
     if (-not (Test-SeriesPilotItem $Item)) { throw 'O item selecionado não está apto para preenchimento.' }
+    if ($OrderNumber -cnotmatch '\A[0-9]*[1-9][0-9]*\z') { throw 'Informe o número do pedido do Vendas.' }
     $confirmed = [System.Collections.Generic.List[string]]::new()
     $pending = $null
     $clipboardCaptured = $false
-    $step = 'localizar a primeira célula'
+    $step = 'conferir o pedido, o produto e a primeira célula Série'
     try {
         Initialize-SeriesPilot
-        $session = [IntersigSeriesPilot]::Capture($Item.Code)
+        $session = [IntersigSeriesPilot]::Capture($Item.Code, $OrderNumber)
+        [IntersigSeriesPilot]::RequireKnownLayout($session)
         $cell = Get-SeriesPilotEditor $session
         if ($Item.Serials.Count -gt 1) {
             $step = 'inserir as linhas'
@@ -84,6 +84,9 @@ function Invoke-IntersigSeriesPilot {
             [IntersigSeriesPilot]::RequireSamePosition($cell, $first)
             $cell = $first
         }
+        $step = 'conferir as linhas da grade'
+        [IntersigSeriesPilot]::RequireGrid($session, $cell, $Item.Serials.Count, $Item.Serials.Count)
+        [IntersigSeriesPilot]::RequireEmpty($session, $cell)
         $clipboard = [System.Windows.Forms.Clipboard]::GetDataObject()
         $clipboardCaptured = $true
 

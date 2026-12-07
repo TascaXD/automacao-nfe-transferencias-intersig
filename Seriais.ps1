@@ -18,8 +18,8 @@ $layout = [System.Windows.Forms.TableLayoutPanel]::new()
 $layout.Dock = 'Fill'
 $layout.Padding = [System.Windows.Forms.Padding]::new(16)
 $layout.ColumnCount = 1
-$layout.RowCount = 5
-foreach ($height in 13, 55, 7, 18, 7) {
+$layout.RowCount = 6
+foreach ($height in 10, 47, 7, 20, 8, 8) {
     [void]$layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new('Percent', $height))
 }
 $form.Controls.Add($layout)
@@ -87,6 +87,22 @@ $serialList.Dock = 'Fill'
 $serialList.Font = [System.Drawing.Font]::new('Consolas', 11)
 $layout.Controls.Add($serialList, 0, 3)
 
+$destination = [System.Windows.Forms.FlowLayoutPanel]::new()
+$destination.Dock = 'Fill'
+$destination.WrapContents = $false
+$orderLabel = [System.Windows.Forms.Label]::new()
+$orderLabel.Text = 'Pedido no Vendas'
+$orderLabel.AutoSize = $true
+$orderLabel.Margin = [System.Windows.Forms.Padding]::new(3, 6, 3, 0)
+$orderNumber = [System.Windows.Forms.TextBox]::new()
+$orderNumber.Width = 85
+$orderNumber.MaxLength = 16
+$confirmLine = [System.Windows.Forms.CheckBox]::new()
+$confirmLine.Text = 'Conferi a linha do pedido para o item XML selecionado'
+$confirmLine.AutoSize = $true
+$destination.Controls.AddRange(@($orderLabel, $orderNumber, $confirmLine))
+$layout.Controls.Add($destination, 0, 4)
+
 $footer = [System.Windows.Forms.FlowLayoutPanel]::new()
 $footer.Dock = 'Fill'
 $footer.WrapContents = $false
@@ -95,15 +111,27 @@ $fill.Text = 'Preencher no INTERSIG'
 $fill.AutoSize = $true
 $fill.Enabled = $false
 $erpStatus = [System.Windows.Forms.Label]::new()
-$erpStatus.Text = 'Piloto disponível para um item conferido no XML.'
+$erpStatus.Text = 'Informe o pedido e confira a linha aberta no Vendas.'
 $erpStatus.AutoSize = $true
 $erpStatus.Margin = [System.Windows.Forms.Padding]::new(12, 7, 0, 0)
 $footer.Controls.AddRange(@($fill, $erpStatus))
-$layout.Controls.Add($footer, 0, 4)
+$layout.Controls.Add($footer, 0, 5)
 
 $pilotTimer = [System.Windows.Forms.Timer]::new()
 $pilotTimer.Interval = 1000
-$pilot = @{ Item = $null; Remaining = 0 }
+$pilot = @{ Item = $null; Order = ''; Remaining = 0 }
+
+function Update-FillButton {
+    $item = if ($grid.CurrentRow) { $grid.CurrentRow.Tag }
+    $fill.Enabled = $null -eq $pilot.Item -and $confirmLine.Checked -and
+        $orderNumber.Text.Trim() -cmatch '\A[0-9]*[1-9][0-9]*\z' -and (Test-SeriesPilotItem $item)
+}
+
+$confirmLine.add_CheckedChanged({ Update-FillButton })
+$orderNumber.add_TextChanged({
+    $confirmLine.Checked = $false
+    Update-FillButton
+})
 
 $grid.add_CurrentCellChanged({
     $item = if ($grid.CurrentRow) { $grid.CurrentRow.Tag }
@@ -111,28 +139,29 @@ $grid.add_CurrentCellChanged({
     $copy.Enabled = $false
     $copy.Text = 'Copiar serial selecionado'
     $detail.Text = 'Seriais do item selecionado'
-    $fill.Enabled = $null -eq $pilot.Item -and (Test-SeriesPilotItem $item)
+    $confirmLine.Checked = $false
+    Update-FillButton
     if ($item) {
         $serialList.Items.AddRange([object[]]$item.Serials)
         $detail.Text = if ($item.Issues.Count) {
-            'Item {0} — {1}' -f $item.Code, ($item.Issues -join ' · ')
+            'Item {0} · SKU {1} — {2}' -f $item.Line, $item.Code, ($item.Issues -join ' · ')
         }
         else {
-            'Item {0} — {1}' -f $item.Code, $item.Status
+            'Item {0} · SKU {1} — {2}' -f $item.Line, $item.Code, $item.Status
         }
-        if ($item.CanFill) { $serialList.SelectedIndex = 0 }
+        if ($item.CanUseSerials) { $serialList.SelectedIndex = 0 }
     }
 })
 
 $serialList.add_SelectedIndexChanged({
     $item = if ($grid.CurrentRow) { $grid.CurrentRow.Tag }
-    $copy.Enabled = $item.CanFill -and $serialList.SelectedIndex -ge 0
+    $copy.Enabled = $item.CanUseSerials -and $serialList.SelectedIndex -ge 0
     $copy.Text = 'Copiar serial selecionado'
 })
 
 $copy.add_Click({
     $item = if ($grid.CurrentRow) { $grid.CurrentRow.Tag }
-    if ($item.CanFill -and $serialList.SelectedIndex -ge 0) {
+    if ($item.CanUseSerials -and $serialList.SelectedIndex -ge 0) {
         try {
             [System.Windows.Forms.Clipboard]::SetText(
                 [string]$serialList.SelectedItem, [System.Windows.Forms.TextDataFormat]::UnicodeText
@@ -149,7 +178,8 @@ $copy.add_Click({
 
 $fill.add_Click({
     $item = if ($grid.CurrentRow) { $grid.CurrentRow.Tag }
-    if (-not (Test-SeriesPilotItem $item)) { return }
+    Update-FillButton
+    if (-not $fill.Enabled) { return }
 
     try {
         Initialize-SeriesPilot
@@ -161,25 +191,29 @@ $fill.add_Click({
     }
 
     $pilot.Item = $item
+    $pilot.Order = $orderNumber.Text.Trim()
     $pilot.Remaining = 5
     $fill.Enabled = $false
     $open.Enabled = $false
-    $erpStatus.Text = 'No Vendas, pressione F2 na célula Série vazia. 5 s'
+    $grid.Enabled = $false
+    $destination.Enabled = $false
+    $confirmLine.Checked = $false
+    $erpStatus.Text = 'No Vendas, pressione F2 na primeira célula Série vazia. 5 s'
     $pilotTimer.Start()
 })
 
 $pilotTimer.add_Tick({
     $pilot.Remaining--
     if ($pilot.Remaining -gt 0) {
-        $erpStatus.Text = "No Vendas, pressione F2 na célula Série vazia. $($pilot.Remaining) s"
+        $erpStatus.Text = "No Vendas, pressione F2 na primeira célula Série vazia. $($pilot.Remaining) s"
         return
     }
 
     $pilotTimer.Stop()
     $icon = 'Information'
     try {
-        Invoke-IntersigSeriesPilot $pilot.Item
-        $erpStatus.Text = 'Serial conferido no Vendas. Revise a janela antes de gravar.'
+        Invoke-IntersigSeriesPilot $pilot.Item $pilot.Order
+        $erpStatus.Text = 'Seriais conferidos no Vendas. Revise a janela antes de gravar.'
     }
     catch {
         $erpStatus.Text = $_.Exception.Message
@@ -188,8 +222,9 @@ $pilotTimer.add_Tick({
     finally {
         $pilot.Item = $null
         $open.Enabled = $true
-        $selectedItem = if ($grid.CurrentRow) { $grid.CurrentRow.Tag }
-        $fill.Enabled = Test-SeriesPilotItem $selectedItem
+        $grid.Enabled = $true
+        $destination.Enabled = $true
+        Update-FillButton
     }
     [void][System.Windows.Forms.MessageBox]::Show($form, $erpStatus.Text,
         'Resultado do preenchimento', 'OK', $icon)

@@ -26,7 +26,11 @@
     }
 
     $counts = [System.Collections.Generic.Dictionary[string,int]]::new([StringComparer]::Ordinal)
+    $lineCounts = @{}
     $items = foreach ($detail in $details) {
+        $line = $detail.GetAttribute('nItem')
+        $lineNumber = if ($line -cmatch '\A[0-9]{1,3}\z' -and [int]$line -gt 0) { [int]$line }
+        if ($null -ne $lineNumber) { $lineCounts[$lineNumber]++ }
         $code = $detail.SelectSingleNode('n:prod/n:cProd', $ns).InnerText
         $description = $detail.SelectSingleNode('n:prod/n:xProd', $ns).InnerText
         $quantityText = $detail.SelectSingleNode('n:prod/n:qCom', $ns).InnerText
@@ -41,12 +45,16 @@
         $serials = @()
         $malformed = $false
         if ($suffix.Count -eq 2) {
-            $list = $suffix[1].Trim() -replace ';$', ''
-            $list = $list.TrimEnd() -replace ',$', ''
-            if ($list.Trim()) {
-                $tokens = @($list -split ',' | ForEach-Object { $_.Trim() })
+            $list = $suffix[1].Trim(' ') -replace ';\z', ''
+            $hasList = [bool]$list.Trim(' ')
+            $list = $list.TrimEnd(' ') -replace ',\z', ''
+            if ($list.Trim(' ')) {
+                $tokens = @($list -split ',' | ForEach-Object { $_.Trim(' ') })
                 $malformed = '' -in $tokens -or $list.Contains(';')
                 $serials = @($tokens | Where-Object { $_ -ne '' })
+            }
+            elseif ($hasList) {
+                $malformed = $true
             }
             foreach ($serial in $serials) {
                 if (-not $counts.ContainsKey($serial)) { $counts.Add($serial, 0) }
@@ -55,18 +63,22 @@
         }
 
         [pscustomobject]@{
-            Line = $detail.GetAttribute('nItem')
+            Line = $line
+            LineNumber = $lineNumber
             Code = $code
             Description = $description
             Quantity = $quantity
             QuantityText = $quantityText
             Serials = $serials
             Status = ''
-            CanFill = $false
+            CanUseSerials = $false
             Issues = @(
+                if (-not $line) { 'Número do item ausente' }
+                elseif ($line -cnotmatch '\A[1-9][0-9]{0,2}\z') { 'Número do item inválido' }
                 if (-not $code) { 'Código ausente' }
                 if (-not $validQuantity) { 'Quantidade inválida' }
                 if ($malformed) { 'Lista de seriais malformada' }
+                if ($serials -match '\p{Cc}') { 'Serial contém caractere de controle' }
                 if ($serials.Count -and $validQuantity -and $serials.Count -ne $quantity) {
                     'Quantidade de seriais diferente da quantidade da nota'
                 }
@@ -75,6 +87,9 @@
     }
 
     foreach ($item in $items) {
+        if ($null -ne $item.LineNumber -and $lineCounts[$item.LineNumber] -gt 1) {
+            $item.Issues += 'Número do item repetido na NF-e'
+        }
         if ($item.Serials | Where-Object { $counts[$_] -gt 1 } | Select-Object -First 1) {
             $item.Issues += 'Serial duplicado na NF-e'
         }
@@ -83,7 +98,7 @@
         }
         elseif ($item.Serials.Count) {
             $item.Status = 'Conferido no XML'
-            $item.CanFill = $true
+            $item.CanUseSerials = $true
         }
         else {
             $item.Status = 'Sem seriais no XML'

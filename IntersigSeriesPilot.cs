@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -14,9 +15,11 @@ public static class IntersigSeriesPilot
     {
         public IntPtr Window;
         public IntPtr Grid;
+        public IntPtr OrderWindow;
         public uint Thread;
         public uint ProcessId;
         public string Title;
+        public string OrderTitle;
     }
 
     public sealed class Cell
@@ -48,6 +51,19 @@ public static class IntersigSeriesPilot
         public Bounds CaretArea;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ScrollInfo
+    {
+        public uint Size, Mask;
+        public int Minimum, Maximum;
+        public uint Page;
+        public int Position, TrackPosition;
+    }
+
+    private const string ExpectedLayout = "01648fa4b1a98b618522017836124b73b7b6b8417034804067baac2c0585c83a";
+    private static readonly Regex OrderCaption = new Regex(
+        @"^Separação do\(a\) contrato/devolução/pedido cód\.\s*([0-9]+)\s*$", RegexOptions.IgnoreCase);
+
     private delegate bool WindowCallback(IntPtr window, IntPtr state);
 
     [DllImport("user32.dll")]
@@ -73,6 +89,15 @@ public static class IntersigSeriesPilot
 
     [DllImport("user32.dll")]
     private static extern bool EnumChildWindows(IntPtr parent, WindowCallback callback, IntPtr state);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumThreadWindows(uint thread, WindowCallback callback, IntPtr state);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetScrollInfo(IntPtr window, int bar, ref ScrollInfo info);
 
     [DllImport("user32.dll")]
     private static extern bool GetWindowRect(IntPtr window, out Bounds bounds);
@@ -115,7 +140,7 @@ public static class IntersigSeriesPilot
         return text.ToString();
     }
 
-    public static Session Capture(string code)
+    public static Session Capture(string code, string orderNumber)
     {
         var window = GetForegroundWindow();
         var title = WindowTitle(window);
@@ -133,6 +158,21 @@ public static class IntersigSeriesPilot
                 throw new InvalidOperationException("A tela encontrada não pertence ao Vendas.");
         }
 
+        var orders = new List<IntPtr>();
+        EnumThreadWindows(thread, (candidate, state) =>
+        {
+            if (IsWindowVisible(candidate) && OrderCaption.IsMatch(WindowTitle(candidate)))
+                orders.Add(candidate);
+            return true;
+        }, IntPtr.Zero);
+        if (orders.Count != 1)
+            throw new InvalidOperationException("Deixe apenas a tela de separação do pedido escolhido aberta no Vendas.");
+
+        var orderTitle = WindowTitle(orders[0]);
+        var order = OrderCaption.Match(orderTitle);
+        if (!order.Success || order.Groups[1].Value.TrimStart('0') != orderNumber.TrimStart('0'))
+            throw new InvalidOperationException("O número do pedido aberto no Vendas é diferente do número informado.");
+
         var grids = new List<IntPtr>();
         EnumChildWindows(window, (child, state) =>
         {
@@ -142,7 +182,11 @@ public static class IntersigSeriesPilot
         if (grids.Count != 1)
             throw new InvalidOperationException("A grade de séries do Vendas não pôde ser identificada.");
 
-        return new Session { Window = window, Grid = grids[0], Thread = thread, ProcessId = processId, Title = title };
+        return new Session
+        {
+            Window = window, Grid = grids[0], Thread = thread, ProcessId = processId, Title = title,
+            OrderWindow = orders[0], OrderTitle = orderTitle
+        };
     }
 
     private static IntPtr Focus(Session session)
@@ -152,6 +196,12 @@ public static class IntersigSeriesPilot
         if (GetForegroundWindow() != session.Window || WindowTitle(session.Window) != session.Title ||
             thread != session.Thread || processId != session.ProcessId || !IsChild(session.Window, session.Grid))
             throw new InvalidOperationException("A janela do produto perdeu o foco ou foi substituída.");
+
+        uint orderProcessId;
+        if (GetWindowThreadProcessId(session.OrderWindow, out orderProcessId) != session.Thread ||
+            orderProcessId != session.ProcessId || !IsWindowVisible(session.OrderWindow) ||
+            WindowTitle(session.OrderWindow) != session.OrderTitle)
+            throw new InvalidOperationException("A tela de separação do pedido foi alterada.");
 
         var info = new GuiThreadInfo { Size = Marshal.SizeOf(typeof(GuiThreadInfo)) };
         if (!GetGUIThreadInfo(thread, ref info) || info.Active != session.Window)
@@ -254,20 +304,10 @@ public static class IntersigSeriesPilot
     public static void AddEmptyRows(Session session, Cell first, int count)
     {
         if (count < 1) return;
-        if (ReadText(session, first).Length != 0)
-            throw new InvalidOperationException("Para criar linhas, comece com uma única célula Série vazia.");
-
         // Inserir linhas is a Delphi graphic control without its own HWND. These
         // offsets come from this Vendas build's form resource at 96 DPI.
-        const string expectedLayout = "01648fa4b1a98b618522017836124b73b7b6b8417034804067baac2c0585c83a";
-        using (var process = Process.GetProcessById((int)session.ProcessId))
-        using (var stream = File.OpenRead(process.MainModule.FileName))
-        using (var sha256 = SHA256.Create())
-        {
-            var hash = BitConverter.ToString(sha256.ComputeHash(stream)).Replace("-", "");
-            if (!string.Equals(hash, expectedLayout, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("A versão do Vendas mudou. A criação de linhas precisa ser conferida nessa versão.");
-        }
+        RequireGrid(session, first, 1, count + 1);
+        RequireEmpty(session, first);
 
         var spinners = new List<IntPtr>();
         EnumChildWindows(session.Window, (child, state) =>
@@ -294,6 +334,111 @@ public static class IntersigSeriesPilot
                 throw new InvalidOperationException("O campo ao lado de Inserir linhas precisa indicar 1.");
             Click(session, panel, button);
         }
+    }
+
+    public static void RequireKnownLayout(Session session)
+    {
+        using (var process = Process.GetProcessById((int)session.ProcessId))
+        using (var stream = File.OpenRead(process.MainModule.FileName))
+        using (var sha256 = SHA256.Create())
+        {
+            var hash = BitConverter.ToString(sha256.ComputeHash(stream)).Replace("-", "");
+            if (!string.Equals(hash, ExpectedLayout, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("A versão do Vendas mudou. Confira o layout da grade antes de preencher.");
+        }
+    }
+
+    public static void RequireEmpty(Session session, Cell cell)
+    {
+        if (ReadText(session, cell).Length != 0)
+            throw new InvalidOperationException("A célula Série já contém um valor. Abra a grade com uma única linha vazia.");
+    }
+
+    public static void RequireGrid(Session session, Cell first, int expectedRows, int requiredCapacity)
+    {
+        RequireCell(session, first);
+        Bounds grid;
+        var scroll = new ScrollInfo { Size = (uint)Marshal.SizeOf(typeof(ScrollInfo)), Mask = 5 };
+        if (!GetWindowRect(session.Grid, out grid) || grid.Right <= grid.Left || grid.Bottom <= grid.Top ||
+            !GetScrollInfo(session.Grid, 1, ref scroll) || scroll.Position != scroll.Minimum)
+            throw new InvalidOperationException("Não foi possível confirmar que a grade está no topo.");
+
+        // The Delphi grid exposes no cells through UI Automation. Count the
+        // rendered borders instead, including after the grid creates rows.
+        using (var image = new Bitmap(grid.Right - grid.Left, grid.Bottom - grid.Top))
+        {
+            using (var graphics = Graphics.FromImage(image))
+                graphics.CopyFromScreen(grid.Left, grid.Top, 0, 0, image.Size);
+            var relative = new Bounds
+            {
+                Left = first.Area.Left - grid.Left, Right = first.Area.Right - grid.Left,
+                Top = first.Area.Top - grid.Top, Bottom = first.Area.Bottom - grid.Top
+            };
+            int visibleCapacity = VerifyGridImage(image, relative, expectedRows);
+            if (requiredCapacity > visibleCapacity)
+                throw new InvalidOperationException("A grade não tem espaço para conferir todas as linhas dos seriais.");
+        }
+        RequireCell(session, first);
+    }
+
+    private static int VerifyGridImage(Bitmap image, Bounds editor, int expectedRows)
+    {
+        const int headerLine = unchecked((int)0xff787878);
+        const int headerDivider = unchecked((int)0xff808080);
+        const int rowLine = unchecked((int)0xffc0c0c0);
+        const int background = unchecked((int)0xffffffe1);
+        int header = -1;
+        for (int y = 10; y < Math.Min(64, image.Height); y++)
+        {
+            int matches = 0;
+            for (int x = 1; x < image.Width - 1; x++)
+                if (image.GetPixel(x, y).ToArgb() == headerLine) matches++;
+            if (matches >= image.Width * 3 / 4)
+            {
+                header = y;
+                break;
+            }
+        }
+
+        var dividers = new List<int>();
+        if (header >= 0)
+            for (int x = 1; x < image.Width - 1; x++)
+                if (image.GetPixel(x, header - 3).ToArgb() == headerDivider &&
+                    image.GetPixel(x, header - 4).ToArgb() == headerDivider)
+                    dividers.Add(x);
+        if (dividers.Count != 5 || dividers[1] - dividers[0] < 16)
+            throw new InvalidOperationException("O layout das colunas do Vendas não pôde ser confirmado.");
+
+        // Columns are gutter, Código, Série, Und and Quantidade.
+        if (editor.Left < dividers[1] - 1 || editor.Right > dividers[2] + 2 ||
+            editor.Top < header - 1 || editor.Top > header + 5)
+            throw new InvalidOperationException("Pressione F2 na primeira linha da coluna Série.");
+
+        int sample = dividers[0] + 3;
+        int firstBottom = -1;
+        int lastBorder = header;
+        int rows = 0;
+        bool blankTail = true;
+        for (int y = header + 1; y < image.Height - 1; y++)
+        {
+            int color = image.GetPixel(sample, y).ToArgb();
+            int neighbor = image.GetPixel(sample + 4, y).ToArgb();
+            if (color == rowLine && neighbor == rowLine)
+            {
+                if (rows == 0) firstBottom = y;
+                rows++;
+                lastBorder = y;
+                blankTail = true;
+            }
+            else if (color != background || neighbor != background)
+                blankTail = false;
+        }
+        if (firstBottom < 0 || editor.Bottom > firstBottom + 2 || editor.Bottom <= header + 5 ||
+            rows != expectedRows || !blankTail || image.Height - lastBorder <= firstBottom - header)
+            throw new InvalidOperationException(
+                expectedRows == 1 ? "Abra a grade no topo, com uma única linha visível." :
+                    String.Format("A grade precisa mostrar exatamente {0} linhas desde o topo.", expectedRows));
+        return (image.Height - header - 1) / (firstBottom - header) - 1;
     }
 
     private static Point CenterOf(Cell cell)
