@@ -266,7 +266,7 @@ public static class IntersigSeriesPilot
         {
             var hash = BitConverter.ToString(sha256.ComputeHash(stream)).Replace("-", "");
             if (!string.Equals(hash, expectedLayout, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("A versão do Vendas mudou. Use linhas já preparadas até conferir o botão Inserir linhas.");
+                throw new InvalidOperationException("A versão do Vendas mudou. A criação de linhas precisa ser conferida nessa versão.");
         }
 
         var spinners = new List<IntPtr>();

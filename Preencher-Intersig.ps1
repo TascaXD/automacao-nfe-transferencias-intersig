@@ -61,7 +61,7 @@ function Confirm-SeriesPilotValue {
 }
 
 function Invoke-IntersigSeriesPilot {
-    param($Item, [bool]$AddRows)
+    param($Item)
 
     if (-not (Test-SeriesPilotItem $Item)) { throw 'O item selecionado não está apto para preenchimento.' }
     $confirmed = [System.Collections.Generic.List[string]]::new()
@@ -72,7 +72,7 @@ function Invoke-IntersigSeriesPilot {
         Initialize-SeriesPilot
         $session = [IntersigSeriesPilot]::Capture($Item.Code)
         $cell = Get-SeriesPilotEditor $session
-        if ($AddRows -and $Item.Serials.Count -gt 1) {
+        if ($Item.Serials.Count -gt 1) {
             $step = 'inserir as linhas'
             [IntersigSeriesPilot]::AddEmptyRows($session, $cell, $Item.Serials.Count - 1)
             $step = 'voltar à primeira linha'
@@ -99,13 +99,7 @@ function Invoke-IntersigSeriesPilot {
 
             $step = "preencher a linha $line"
             $pending = $serial
-            $current = [IntersigSeriesPilot]::ReadText($session, $cell)
-            if ($current.Length -eq 0) {
-                [IntersigSeriesPilot]::Insert($session, $cell, $serial)
-            }
-            elseif (-not [string]::Equals($current, $serial, [StringComparison]::Ordinal)) {
-                throw 'A célula contém um serial diferente. Confira a grade antes de continuar.'
-            }
+            [IntersigSeriesPilot]::Insert($session, $cell, $serial)
             if (-not [string]::Equals([IntersigSeriesPilot]::ReadText($session, $cell),
                 $serial, [StringComparison]::Ordinal)) {
                 throw 'O editor do Vendas não recebeu o serial completo.'

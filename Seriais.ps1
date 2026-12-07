@@ -103,7 +103,7 @@ $layout.Controls.Add($footer, 0, 4)
 
 $pilotTimer = [System.Windows.Forms.Timer]::new()
 $pilotTimer.Interval = 1000
-$pilot = @{ Item = $null; Remaining = 0; AddRows = $false }
+$pilot = @{ Item = $null; Remaining = 0 }
 
 $grid.add_CurrentCellChanged({
     $item = if ($grid.CurrentRow) { $grid.CurrentRow.Tag }
@@ -160,45 +160,25 @@ $fill.add_Click({
         return
     }
 
-    $message = @"
-Produto $($item.Code) — $($item.Description)
-$($item.Serials.Count) seriais
-
-Depois de confirmar, você tem 5 segundos para voltar à janela de séries, selecionar a primeira célula da coluna Série do lote e pressionar F2.
-
-Confira o resultado na janela antes de usar OK e Gravar.
-"@
-    if ($item.Serials.Count -gt 1) {
-        $message += "`r`n`r`nClique em Sim se a grade abriu com uma única linha vazia. O app cria mais $($item.Serials.Count - 1) antes de preencher.`r`nClique em Não se as linhas já existem ou se você está retomando pela primeira linha."
-        $answer = [System.Windows.Forms.MessageBox]::Show($form, $message,
-            'Confirmar piloto do INTERSIG', 'YesNoCancel', 'Question')
-    }
-    else {
-        $answer = [System.Windows.Forms.MessageBox]::Show($form, $message,
-            'Confirmar piloto do INTERSIG', 'OKCancel', 'Question')
-    }
-    if ($answer -eq 'Cancel') { return }
-
     $pilot.Item = $item
     $pilot.Remaining = 5
-    $pilot.AddRows = $answer -eq 'Yes'
     $fill.Enabled = $false
     $open.Enabled = $false
-    $erpStatus.Text = 'Volte ao Vendas e abra a edição da célula com F2. 5 s'
+    $erpStatus.Text = 'No Vendas, pressione F2 na célula Série vazia. 5 s'
     $pilotTimer.Start()
 })
 
 $pilotTimer.add_Tick({
     $pilot.Remaining--
     if ($pilot.Remaining -gt 0) {
-        $erpStatus.Text = "Volte ao Vendas e abra a edição da célula com F2. $($pilot.Remaining) s"
+        $erpStatus.Text = "No Vendas, pressione F2 na célula Série vazia. $($pilot.Remaining) s"
         return
     }
 
     $pilotTimer.Stop()
     $icon = 'Information'
     try {
-        Invoke-IntersigSeriesPilot $pilot.Item $pilot.AddRows
+        Invoke-IntersigSeriesPilot $pilot.Item
         $erpStatus.Text = 'Serial conferido no Vendas. Revise a janela antes de gravar.'
     }
     catch {
