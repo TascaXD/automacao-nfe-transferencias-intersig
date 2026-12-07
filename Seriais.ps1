@@ -2,6 +2,7 @@
 
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Ler-Nfe.ps1"
+. "$PSScriptRoot/Preencher-Intersig.ps1"
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -94,11 +95,15 @@ $fill.Text = 'Preencher no INTERSIG'
 $fill.AutoSize = $true
 $fill.Enabled = $false
 $erpStatus = [System.Windows.Forms.Label]::new()
-$erpStatus.Text = 'Preenchimento pendente de validação na tela de teste.'
+$erpStatus.Text = 'Piloto disponível para um item conferido no XML.'
 $erpStatus.AutoSize = $true
 $erpStatus.Margin = [System.Windows.Forms.Padding]::new(12, 7, 0, 0)
 $footer.Controls.AddRange(@($fill, $erpStatus))
 $layout.Controls.Add($footer, 0, 4)
+
+$pilotTimer = [System.Windows.Forms.Timer]::new()
+$pilotTimer.Interval = 1000
+$pilot = @{ Item = $null; Remaining = 0 }
 
 $grid.add_CurrentCellChanged({
     $item = if ($grid.CurrentRow) { $grid.CurrentRow.Tag }
@@ -106,6 +111,7 @@ $grid.add_CurrentCellChanged({
     $copy.Enabled = $false
     $copy.Text = 'Copiar serial selecionado'
     $detail.Text = 'Seriais do item selecionado'
+    $fill.Enabled = $null -eq $pilot.Item -and (Test-SeriesPilotItem $item)
     if ($item) {
         $serialList.Items.AddRange([object[]]$item.Serials)
         $detail.Text = if ($item.Issues.Count) {
@@ -139,6 +145,66 @@ $copy.add_Click({
                 'Falha ao copiar', 'OK', 'Warning')
         }
     }
+})
+
+$fill.add_Click({
+    $item = if ($grid.CurrentRow) { $grid.CurrentRow.Tag }
+    if (-not (Test-SeriesPilotItem $item)) { return }
+
+    try {
+        Initialize-SeriesPilot
+    }
+    catch {
+        [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message,
+            'Falha ao preparar o piloto', 'OK', 'Warning')
+        return
+    }
+
+    $message = @"
+Produto $($item.Code) — $($item.Description)
+$($item.Serials.Count) seriais
+
+Confira o produto e as linhas vazias visíveis no Vendas. Depois de confirmar, você tem 5 segundos para voltar à janela de séries, selecionar a primeira célula vazia da coluna Série e pressionar F2.
+
+Confira o resultado na janela antes de usar OK e Gravar.
+"@
+    $answer = [System.Windows.Forms.MessageBox]::Show($form, $message,
+        'Confirmar piloto do INTERSIG', 'OKCancel', 'Question')
+    if ($answer -ne 'OK') { return }
+
+    $pilot.Item = $item
+    $pilot.Remaining = 5
+    $fill.Enabled = $false
+    $open.Enabled = $false
+    $erpStatus.Text = 'Volte ao Vendas e abra a edição da célula com F2. 5 s'
+    $pilotTimer.Start()
+})
+
+$pilotTimer.add_Tick({
+    $pilot.Remaining--
+    if ($pilot.Remaining -gt 0) {
+        $erpStatus.Text = "Volte ao Vendas e abra a edição da célula com F2. $($pilot.Remaining) s"
+        return
+    }
+
+    $pilotTimer.Stop()
+    $icon = 'Information'
+    try {
+        Invoke-IntersigSeriesPilot $pilot.Item
+        $erpStatus.Text = 'Serial conferido no Vendas. Revise a janela antes de gravar.'
+    }
+    catch {
+        $erpStatus.Text = $_.Exception.Message
+        $icon = 'Warning'
+    }
+    finally {
+        $pilot.Item = $null
+        $open.Enabled = $true
+        $selectedItem = if ($grid.CurrentRow) { $grid.CurrentRow.Tag }
+        $fill.Enabled = Test-SeriesPilotItem $selectedItem
+    }
+    [void][System.Windows.Forms.MessageBox]::Show($form, $erpStatus.Text,
+        'Resultado do preenchimento', 'OK', $icon)
 })
 
 function Show-Nfe {
@@ -184,5 +250,6 @@ try {
     [void]$form.ShowDialog()
 }
 finally {
+    $pilotTimer.Dispose()
     $form.Dispose()
 }
