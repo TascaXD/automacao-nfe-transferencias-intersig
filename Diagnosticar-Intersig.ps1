@@ -7,7 +7,7 @@
 $ErrorActionPreference = 'Stop'
 
 function Wait-IntersigSeriesWindow {
-    param([int]$Seconds = 30)
+    param([int]$Seconds = 5)
 
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while ($timer.Elapsed.TotalSeconds -lt $Seconds) {
@@ -122,6 +122,9 @@ public static class IntersigSeriesWindow
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetClassName(IntPtr window, StringBuilder text, int capacity);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int MessageBox(IntPtr window, string text, string caption, uint type);
+
     [DllImport("user32.dll")]
     private static extern bool EnumChildWindows(IntPtr parent, EnumChildProc callback, IntPtr parameter);
 
@@ -152,11 +155,21 @@ public static class IntersigSeriesWindow
         }, IntPtr.Zero);
         return controls.ToArray();
     }
+
+    public static void ShowResult(string text, bool success)
+    {
+        const uint topmost = 0x00040000;
+        const uint setForeground = 0x00010000;
+        const uint information = 0x00000040;
+        const uint warning = 0x00000030;
+        MessageBox(IntPtr.Zero, text, "Diagnóstico do INTERSIG",
+            topmost | setForeground | (success ? information : warning));
+    }
 }
 '@
 
 try {
-    Write-Host 'Volte à janela Séries do Produto no Vendas. O diagnóstico aguarda por até 30 segundos.'
+    Write-Host 'Volte à janela Séries do Produto no Vendas. O diagnóstico aguarda por até 5 segundos.'
     $target = Wait-IntersigSeriesWindow
     Write-Host 'Janela encontrada. Coletando informações da grade.'
     $path = Join-Path $env:TEMP ('Diagnostico-Intersig-{0:yyyyMMdd-HHmmss-fff}.txt' -f (Get-Date))
@@ -168,8 +181,10 @@ try {
     ) | Set-Content -LiteralPath $path -Encoding UTF8
     Add-SeriesAccessibilityReport -Target $target -ReportPath $path | Add-Content -LiteralPath $path -Encoding UTF8
     Write-Host "Diagnóstico salvo em $path"
+    [IntersigSeriesWindow]::ShowResult("Diagnóstico salvo.`n`n$path", $true)
 }
 catch {
     Write-Host $_.Exception.Message
+    [IntersigSeriesWindow]::ShowResult($_.Exception.Message, $false)
     exit 1
 }
