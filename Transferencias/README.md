@@ -6,9 +6,19 @@ Abra **Abrir Transferencias.cmd** no Windows. Informe o CNPJ da filial SC que re
 
 Compare com as entradas no Gerenciador de Faturamentos. Confira o pedido vinculado e o destino nas observações. Se estiver em branco, confirme com a compradora. Confira transferências anteriores, inclusive parciais. O destino no título é uma hipótese do piloto. A NF-e de compra identifica quem recebeu a compra, sem determinar o próximo destino.
 
-O leitor exige XML processado de saída normal em produção com protocolo 100, destinatário informado em SC e emitente de outra raiz. Verifica itens, sequência, quantidade × unitário arredondada a centavos e soma dos produtos. Casos fora desse recorte exigem revisão. O total da NF-e é exibido separadamente e não determina o custo. A chave evita repetição só dentro do lote aberto. Não há consulta de cancelamento, verificação de assinatura, identificação de SKU interno, integração ao ERP ou gravação.
+O leitor exige XML processado de saída normal em produção com protocolo 100, destinatário informado em SC e emitente de outra raiz. Verifica itens, sequência, quantidade × unitário arredondada a centavos e soma dos produtos. Casos fora desse recorte exigem revisão. O total da NF-e é exibido separadamente e não determina o custo. A chave evita repetição só dentro do lote aberto. Não há consulta de cancelamento, verificação de assinatura, identificação de SKU interno, vínculo automático com o ERP ou gravação.
 
 Para testar no Windows PowerShell, execute `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Testar.ps1` nesta pasta. Os dados de teste são fictícios.
+
+## Leitura passiva do Vendas
+
+No painel, **Ler Intersig** abre uma janela independente. Não é necessário carregar XML. Use a mesma sessão Windows do Vendas, com a janela restaurada ou maximizada. Ela pode ficar atrás do leitor. A consulta roda em segundo plano após cada clique, sem enviar teclas ou alterar filtros.
+
+1. No Gerenciador de Faturamentos, confira a entrada de SC e abra F8. Clique em **Ler tela aberta**. Compare o faturamento e o código sugerido com a primeira linha visível. Outros pedidos não são processados.
+2. Em Compra → Orçamentos/Pedidos, filtre somente esse pedido e abra a lâmpada. Clique em **Ler tela aberta** novamente. Confira o código, a filial, as duas observações e a imagem original. OCR pode trocar dígitos e omitir palavras. Texto ausente ou duvidoso exige confirmação com a compradora.
+3. Nova leitura F8 ou falha limpa a comparação anterior. Feche a janela para descartar os recortes. Não há varredura de entradas, busca automática, vínculo com XML ou decisão de destino.
+
+Piloto no layout do tutorial em escala padrão. Requer Python 3.14 local em %LOCALAPPDATA%/Python/pythoncore-3.14-64, Pillow, Tk e bibliotecas WinRT de ~/Documents/Codex/ConferenciaIntersig/bibliotecas. Validado com capturas, pendente de homologação na janela real. Antes de distribuir, empacotar dependências e testar resolução, escala, múltiplas linhas e sessão remota.
 
 ## Plano de desenvolvimento de 14/12/2026
 

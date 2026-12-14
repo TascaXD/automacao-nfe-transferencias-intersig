@@ -30,6 +30,13 @@ $add.BackColor = [Drawing.Color]::FromArgb(0,100,95)
 $add.ForeColor = [Drawing.Color]::White
 $remove = New-Campo Button 'Retirar da prévia' 575 91 180 40
 $reset = New-Campo Button 'Limpar lote' 765 91 145 40
+$ler = New-Campo Button 'Ler Intersig' 917 91 120 40
+$ler.Add_Click({
+    try {
+        $python = Join-Path $env:LOCALAPPDATA 'Python\pythoncore-3.14-64\pythonw.exe'
+        Start-Process -FilePath $python -ArgumentList ('-B "' + $PSScriptRoot + '\leitor.py"') -WorkingDirectory $PSScriptRoot
+    } catch { $status.Text = 'Falha ao iniciar o leitor. Confira a instalação do Python 3.14.' }
+})
 function New-Lista($y,$height,$headers,$widths) {
     $view = New-Campo ListView '' 24 $y 1012 $height
     $view.View = 'Details'
