@@ -1,0 +1,167 @@
+"""Consulta assistida do RemoteApp no layout SC. Somente filtros e navegação."""
+import re
+import time
+from datetime import datetime
+from triagem import selecionar
+import captura as c
+
+
+def exigir(ok, msg):
+    if not ok:
+        raise ValueError(msg)
+
+
+def ler(a, box=None):
+    return ' '.join(w['text'] for w in c.words(a.crop(box) if box else a))
+
+
+def unico(seq):
+    itens = list(seq)
+    exigir(len(itens) == 1, 'Janela ou opção ambígua. Verifique o Vendas remoto.')
+    return itens[0]
+
+
+class Remoto:
+    def __init__(self):
+        self.h = unico(w for w in c.enum(0) if c.u.IsWindowVisible(w)
+                       and c.info(w)[0] == 'RAIL_WINDOW' and c.info(w)[1].startswith('INTERSIG Vendas'))
+        self.pid = c.pid(self.h)
+        self.parar = False
+        self.tela()
+        c.u.SetForegroundWindow(self.h)
+        time.sleep(.45)
+
+    def outras(self):
+        return [w for w in c.enum(0) if w != self.h and c.pid(w) == self.pid and c.u.IsWindowVisible(w)]
+
+    def verificar(self, w):
+        exigir(not self.parar, 'Consulta interrompida.')
+        exigir(c.u.IsWindowVisible(self.h) and not c.u.IsIconic(self.h)
+               and c.pid(self.h) == self.pid and c.info(self.h)[1].startswith('INTERSIG Vendas')
+               and self.outras() == ([] if w == self.h else [w]), 'Sessão mudou ou há diálogo aberto.')
+        r = c.rect(self.h)
+        exigir((r.right-r.left, r.bottom-r.top) == (1301,769), 'Use o tamanho homologado de 1301 × 769 do Vendas remoto.')
+
+    def tela(self):
+        self.verificar(self.h)
+        return c.capture(self.h)
+
+    def clicar(self, x, y, w=None):
+        w = w or self.h
+        self.verificar(w)
+        for m, b in [(512,0),(513,1),(514,0)]:
+            exigir(c.u.PostMessageW(w,m,b,x+y*65536), 'Falha de navegação.')
+            time.sleep(.07)
+        time.sleep(.42)
+
+    def tecla(self, k):
+        self.verificar(self.h)
+        exigir(k in [8,9,13,38,40] or 48 <= k <= 57, 'Tecla indisponível.')
+        codigo = c.u.MapVirtualKeyW(k,0)*65536+1
+        for m,v in [(256,codigo),(257,codigo|0xc0000000)]:
+            exigir(c.u.PostMessageW(self.h,m,k,v), 'Falha na consulta.')
+            time.sleep(.055)
+
+    def escolher(self,x,y,opcao):
+        self.clicar(x,y)
+        w = unico(self.outras())
+        a = c.capture(w)
+        exigir(a.width < 480 and a.height < 500, 'Menu inesperado.')
+        linha = unico(l for l in c.positioned_lines(c.words(a))
+                      if re.fullmatch(opcao, ' '.join(i['text'] for i in l), re.I))
+        self.clicar(45,int(linha[0]['y']/2)+4,w)
+        time.sleep(.6)
+
+    def titulo(self):
+        a = self.tela()
+        t = ler(a,(0,0,820,32))
+        exigir('INTERSIG Vendas' in t and 'FILIAL SC' in t, 'Confirme a filial SC.')
+        return t
+
+    def abrir(self,compra=False):
+        t = self.titulo()
+        alvo = 'Pedidos de Compra' if compra else 'Gerenciador de faturamentos'
+        if alvo not in t:
+            exigir(t.endswith('FILIAL SC') or 'Gerenciador de faturamentos' in t or 'Pedidos de Compra' in t,
+                   'Deixe o Vendas na tela inicial ou em consulta.')
+            nome = 'Compra' if compra else 'Faturamento'
+            w = unico(i for i in c.words(self.tela().crop((0,30,750,54))) if i['text']==nome)
+            self.escolher(int(w['x']/2+w['width']/4),41,
+                          r'Orçamentos/Pedidos\.+' if compra else r'Gerenciador de faturamentos?\.+')
+        exigir(alvo in self.titulo(), 'Não foi possível confirmar a consulta solicitada.')
+
+    def filtros(self,inicio,fim):
+        exigir(datetime.strptime(inicio, '%d/%m/%Y') <= datetime.strptime(fim, '%d/%m/%Y'),
+               'Período invertido.')
+        self.abrir()
+        a = self.tela()
+        if 'pesquisa' not in ler(a,(380,110,610,157)).lower() and 'entrada' not in ler(a,(135,108,400,155)).lower():
+            exigir('F2' in ler(a,(0,697,105,729)), 'Aba Consulta não localizada.')
+            self.clicar(45,714)
+        a = self.tela()
+        exigir('Empresa' in ler(a,(0,107,400,158)) and 'Entrada' in ler(a,(975,152,1200,201)),
+               'Filtros não reconhecidos.')
+        if 'FILIAL SC' not in ler(a,(13,129,141,153)):
+            self.escolher(133,144,r'07\s*/\s*FILIAL SC')
+        tipo = (996,177,1097,198)
+        if ler(self.tela(),tipo) != 'TODOS':
+            self.escolher(1088,189,'TODOS')
+        for x,data in [(149,inicio),(284,fim)]:
+            box = (x-4,130,x+86,155)
+            atual = ler(self.tela(),box)
+            exigir(re.fullmatch(r'\d\d/\d\d/\d{4}',atual), 'Data não reconhecida.')
+            for dx,antes,depois in zip([56,29,9],atual.split('/')[::-1],data.split('/')[::-1]):
+                if antes != depois:
+                    self.clicar(x+dx,143)
+                    for n in depois:
+                        self.tecla(ord(n))
+                    self.tecla(9)
+                    time.sleep(.3)
+            exigir(ler(self.tela(),box) == data,'Confira as datas do filtro.')
+        a = self.tela()
+        exigir('FILIAL SC' in ler(a,(13,129,141,153)) and ler(a,tipo) == 'TODOS'
+               and 'Limite' in ler(a,(0,549,230,583)), 'Filtro de SC não confirmado.')
+        self.clicar(502,144)
+        self.tecla(13)
+        time.sleep(1)
+        a = self.tela()
+        total = re.search(r'Qtde:\s*(\d+)\s*-',ler(a,(360,548,1200,581)))
+        exigir(total and 0 < int(total[1]) < 240, 'Quantidade indisponível ou limite atingido. Reduza o período.')
+        return int(total[1])
+
+    def entradas(self, grade, ler_f2, ler_f7):
+        self.verificar(self.h)
+        return selecionar(grade, ler_f2, ler_f7)
+
+    def compras(self):
+        self.abrir(True)
+        a = self.tela()
+        exigir('Pedidos' in ler(a,(0,60,400,114)) and 'Fornecedor' in ler(a,(0,110,550,310)),
+               'Lista de compras não confirmada.')
+        if a.getpixel((25,100))[0] >= 130:
+            self.clicar(60,100)
+            time.sleep(.6)
+        if 'Situa' not in ler(self.tela(),(0,108,260,164)):
+            self.clicar(875,98)
+            time.sleep(.5)
+
+    def pedido(self,n):
+        a = self.tela()
+        exigir('Pedidos de Compra' in self.titulo() and a.getpixel((25,100))[0]<130
+               and 'Situa' in ler(a,(0,108,260,164)) and 'Fornecedor' in ler(a,(0,245,720,277))
+               and re.fullmatch(r'\d{3,9}',n),'Pesquisa de pedidos não confirmada.')
+        self.clicar(355,98)
+        for _ in range(10):
+            self.tecla(8)
+        for k in n:
+            self.tecla(ord(k))
+        time.sleep(.3)
+        exigir('Pedidos de Compra' in self.titulo(), 'Pesquisa interrompida.')
+        self.tecla(13)
+        time.sleep(1.25)
+        a = self.tela()
+        lista = ler(a,(0,245,924,330))
+        if not re.search(r'\b'+n+r'\b',lista) or not re.search(r'Qtde:\s*1\s*-',ler(a,(1100,614,1287,638))):
+            return 'Sem resultado único confirmado', None
+        obs = a.crop((385,638,1280,723))
+        return ler(obs,(115,3,890,42))+'  '+ler(obs,(115,43,890,80)), obs
