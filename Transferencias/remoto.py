@@ -28,8 +28,6 @@ class Remoto:
         self.pid = c.pid(self.h)
         self.parar = False
         self.tela()
-        c.u.SetForegroundWindow(self.h)
-        time.sleep(.45)
 
     def outras(self):
         return [w for w in c.enum(0) if w != self.h and c.pid(w) == self.pid and c.u.IsWindowVisible(w)]
@@ -88,7 +86,35 @@ class Remoto:
             w = unico(i for i in c.words(self.tela().crop((0,30,750,54))) if i['text']==nome)
             self.escolher(int(w['x']/2+w['width']/4),41,
                           r'Orçamentos/Pedidos\.+' if compra else r'Gerenciador de faturamentos?\.+')
-        exigir(alvo in self.titulo(), 'Não foi possível confirmar a consulta solicitada.')
+        for _ in range(10):
+            if alvo in self.titulo():
+                return
+            time.sleep(.35)
+        raise ValueError('Não foi possível confirmar a consulta solicitada.')
+
+    @staticmethod
+    def todos(a):
+        return ler(a,(996,177,1097,198)) in ('TODOS', '(TODOS)')
+
+    def conferir_grade(self,a,inicio,fim):
+        exigir('Gerenciador de faturamentos' in ler(a,(0,0,820,32))
+               and '07 / FILIAL SC' == ler(a,(13,129,141,153))
+               and self.todos(a)
+               and ler(a,(145,130,235,155)) == inicio
+               and ler(a,(280,130,370,155)) == fim
+               and '240' in ler(a,(0,549,250,583)), 'Tela, período, limite ou filtros alterados.')
+        total = re.search(r'Qtde:\s*(\d+)\s*-',ler(a,(360,548,1200,581)))
+        exigir(total and 0 < int(total[1]) < 240, 'Total ausente ou limite atingido.')
+        return int(total[1])
+
+    def recorte_f2(self,inicio,fim,total,codigo):
+        a = self.tela()
+        exigir(self.conferir_grade(a,inicio,fim) == total, 'Quantidade de movimentos mudou.')
+        rodape = ler(a,(960,604,1275,655))
+        cod = re.search(r'Código:\s*(\d+)',rodape)
+        exigir(cod and cod[1] == codigo and 'SAÍDA' in rodape
+               and '359' in ler(a,(15,610,465,635)), 'Saída mudou durante a leitura.')
+        return a.crop((104,634,1074,699))
 
     def filtros(self,inicio,fim):
         exigir(datetime.strptime(inicio, '%d/%m/%Y') <= datetime.strptime(fim, '%d/%m/%Y'),
@@ -103,9 +129,8 @@ class Remoto:
                'Filtros não reconhecidos.')
         if 'FILIAL SC' not in ler(a,(13,129,141,153)):
             self.escolher(133,144,r'07\s*/\s*FILIAL SC')
-        tipo = (996,177,1097,198)
-        if ler(self.tela(),tipo) != 'TODOS':
-            self.escolher(1088,189,'TODOS')
+        if not self.todos(self.tela()):
+            self.escolher(1088,189,r'(?:TODOS|\(TODOS\))')
         for x,data in [(149,inicio),(284,fim)]:
             box = (x-4,130,x+86,155)
             atual = ler(self.tela(),box)
@@ -119,15 +144,12 @@ class Remoto:
                     time.sleep(.3)
             exigir(ler(self.tela(),box) == data,'Confira as datas do filtro.')
         a = self.tela()
-        exigir('FILIAL SC' in ler(a,(13,129,141,153)) and ler(a,tipo) == 'TODOS'
+        exigir('FILIAL SC' in ler(a,(13,129,141,153)) and self.todos(a)
                and 'Limite' in ler(a,(0,549,230,583)), 'Filtro de SC não confirmado.')
         self.clicar(502,144)
         self.tecla(13)
-        time.sleep(1)
-        a = self.tela()
-        total = re.search(r'Qtde:\s*(\d+)\s*-',ler(a,(360,548,1200,581)))
-        exigir(total and 0 < int(total[1]) < 240, 'Quantidade indisponível ou limite atingido. Reduza o período.')
-        return int(total[1])
+        time.sleep(3)
+        return self.conferir_grade(self.tela(),inicio,fim)
 
     def entradas(self, grade, ler_f2, ler_f7):
         self.verificar(self.h)
