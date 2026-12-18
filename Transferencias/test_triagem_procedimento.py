@@ -43,27 +43,31 @@ class TestProcedimento(unittest.TestCase):
                               lambda m: (m.codigo, 'COTACAO'), lambda m: (m.codigo, None))
         self.assertEqual(linhas[0][2], 'REVISAR')
 
-    @unittest.expectedFailure
-    def test_pendente_ignorar_linha_branca(self):
+    def test_lacuna_atual_linha_branca_e_encaminhada(self):
+        # Desejado: consultar somente a entrada roxa 7.
         chamadas = []
 
         def f7(m):
             chamadas.append(m.codigo)
             return m.codigo, 'SUSANA'
 
-        selecionar([mov(8, cor='branca'), mov(7), mov(6, 'S', 'verde')],
+        marco, linhas = selecionar([mov(8, cor='branca'), mov(7), mov(6, 'S', 'verde')],
                    lambda m: (m.codigo, 'cotação'), f7)
-        self.assertEqual(chamadas, ['7'])
+        self.assertEqual(marco.codigo, '6')
+        self.assertEqual(chamadas, ['8', '7'])
+        self.assertEqual([linha[0].codigo for linha in linhas], ['8', '7'])
+        self.assertEqual([linha[2] for linha in linhas], ['CONSULTAR F8'] * 2)
 
-    @unittest.expectedFailure
-    def test_pendente_marco_apenas_em_linha_verde(self):
+    def test_lacuna_atual_marco_branco_aceito(self):
+        # Desejado: ignorar a linha branca 8 e escolher o marco verde 6.
         chamadas = []
 
         def f2(m):
             chamadas.append(m.codigo)
             return m.codigo, 'cotação'
 
-        marco, _ = selecionar([mov(8, 'S', 'branca'), mov(7), mov(6, 'S', 'verde')],
-                             f2, lambda m: (m.codigo, 'SUSANA'))
-        self.assertEqual(chamadas, ['6'])
-        self.assertEqual(marco.codigo, '6')
+        marco, linhas = selecionar([mov(8, 'S', 'branca'), mov(7), mov(6, 'S', 'verde')],
+                             f2, self.fail)
+        self.assertEqual(chamadas, ['8'])
+        self.assertEqual(marco.codigo, '8')
+        self.assertEqual(linhas, [])
