@@ -4,7 +4,8 @@
 - Compra conferida na sessão tem referência única, recebido e já transferido; sem baixa automática.
 - Triagem exige verde/saída 359/9605 com cotação e roxa/entrada para F7; ignora branca.
 - Painel lê amostras da grade e abas; a varredura completa ainda não está integrada.
-- Sessão remota indisponível no teste (usuário não pôde abrir); nenhum acesso de escrita ao ERP.
-- Próxima frente: calibrar grade e rolagem, validar nomes/códigos F7, F8 múltiplos, Compra e F4.
+- Consulta remota real validou filtros, amostra de cores e leitura F2/F4/F7/F8; referências erradas foram recusadas.
+- F2 usa código interno; F4/F7/F8 usam número da coluna Faturamento. OCR ainda perde vínculos em algumas linhas.
+- Próxima frente: calibrar seleção e rolagem, validar nomes/códigos F7, F8 múltiplos, Compra e quantidades F4.
 - Reconciliar itens e transferências anteriores, comparar lista integral com conferência do operador.
 - Testes: `python -B -m unittest discover -s Transferencias -p "test_*.py"`.

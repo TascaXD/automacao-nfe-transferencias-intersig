@@ -30,6 +30,8 @@ class TesteGrade(unittest.TestCase):
         for filtro in ['TODOS', '(TODOS)']:
             self.campos[996,177,1097,198] = filtro
             self.assertEqual(self.ler(), (104,634,1074,699))
+        self.campos[13,129,141,153] = '(07 | FILIAL SC'
+        self.assertEqual(self.ler(), (104,634,1074,699))
 
     def test_interrupcao(self):
         for box, novo in [((996,177,1097,198),'ENTRADAS'),
@@ -45,7 +47,9 @@ class TesteGrade(unittest.TestCase):
     def test_cor_indicativa(self):
         linha = [{'y': 8, 'h': 12}]
         for rgb, cor in [((220, 255, 220), 'verde'),
+                         ((0, 176, 88), 'verde'),
                          ((235, 190, 240), 'roxa'),
+                         ((123, 124, 163), 'roxa'),
                          ((255, 255, 255), 'branca'),
                          ((255, 144, 45), 'indefinida')]:
             with self.subTest(cor=cor):
@@ -54,6 +58,12 @@ class TesteGrade(unittest.TestCase):
         imagem = Image.new('RGB', (250, 30), (220, 255, 220))
         imagem.paste((235, 190, 240), (125, 0, 250, 30))
         self.assertEqual(cor_indicativa(imagem, linha), 'indefinida')
+
+        # Grade real: faixa direita branca e centro da linha ocupado por texto.
+        imagem = Image.new('RGB', (1301, 30), (123, 124, 163))
+        imagem.paste((255, 255, 255), (1120, 0, 1301, 30))
+        imagem.paste((0, 0, 0), (0, 5, 900, 11))
+        self.assertEqual(cor_indicativa(imagem, linha), 'roxa')
 
     def test_amostra_grade_e_parcial(self):
         self.app.tela = lambda: Image.new('RGB', (1301, 769), (235, 190, 240))
@@ -70,9 +80,17 @@ class TesteGrade(unittest.TestCase):
                 self.app.amostra_grade('01/12/2026', '15/12/2026', 9)
 
     def test_amostra_aba_recusa_movimento_nao_confirmado(self):
-        self.app.conferir_grade = lambda *args: 10
-        with patch('remoto.ler', return_value='Código: 123 ENTRADA'):
+        self.campos.update({(0,0,820,32): 'INTERSIG Vendas - FILIAL SC - Gerenciador de faturamentos',
+                            (0,100,570,153): 'Empresa: 07 / FILIAL SC Faturamento: F000000123',
+                            (0,210,1260,245): 'Sequência Vendedor Comissão Total'})
+        self.app.h = 1
+        self.app.verificar = lambda *args: None
+        with patch('remoto.ler', side_effect=lambda a, box=None: self.campos.get(box,'Amostra')):
             with self.assertRaisesRegex(ValueError, 'não confirmado'):
                 self.app.amostra_aba('01/12/2026', '15/12/2026', 10, '124', 'F7')
+            with self.assertRaisesRegex(ValueError, 'não corresponde'):
+                self.app.amostra_aba('01/12/2026', '15/12/2026', 10, '123', 'F8')
+            texto, _ = self.app.amostra_aba('01/12/2026', '15/12/2026', 10, 'F-000000123', 'F7')
+            self.assertIn('Amostra para revisão de F7', texto)
         with self.assertRaisesRegex(ValueError, 'não autorizada'):
             self.app.amostra_aba('01/12/2026', '15/12/2026', 10, '123', 'F9')

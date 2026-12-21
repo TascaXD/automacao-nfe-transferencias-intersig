@@ -3,7 +3,7 @@ import re
 import time
 from collections import Counter
 from datetime import datetime
-from triagem import selecionar
+from triagem import selecionar, normalizar
 import captura as c
 
 
@@ -22,25 +22,40 @@ def unico(seq):
     return itens[0]
 
 
+def numero_faturamento(texto):
+    m = re.fullmatch(r'(?:F-?)?(\d+)', texto.strip(), re.I)
+    if not m:
+        return None
+    return m[1].lstrip('0') or '0'
+
+
 def cor_indicativa(imagem, linha):
     """Estima a cor de fundo da linha OCR; seleção e mistura ficam indefinidas."""
     y = int(sum((w['y'] + w['h'] / 2) / 2 for w in linha) / len(linha))
-    contagem = Counter()
-    for yy in range(max(0, y - 3), min(imagem.height, y + 4), 2):
-        for x in range(0, imagem.width, 3):
+    candidatos = Counter()
+    # A grade real tem texto antialiasado e uma faixa branca à direita.
+    # Linhas horizontais próximas às bordas revelam melhor o fundo da célula.
+    for yy in range(max(0, y - 7), min(imagem.height, y + 8), 2):
+        contagem = Counter()
+        for x in range(0, int(imagem.width * .85), 3):
             r, g, b = imagem.getpixel((x, yy))[:3]
-            if min(r, g, b) >= 235:
+            if min(r, g, b) >= 245:
                 contagem['branca'] += 1
             elif g > r + 18 and g > b + 12:
                 contagem['verde'] += 1
-            elif r > g + 14 and b > g + 14 and abs(r-b) < 100:
+            elif b > g + 20 and r >= g - 15 and abs(r-b) < 100:
                 contagem['roxa'] += 1
             else:
                 contagem['indefinida'] += 1
-    if not contagem:
-        return 'indefinida'
-    cor, n = contagem.most_common(1)[0]
-    return cor if n / sum(contagem.values()) >= .75 else 'indefinida'
+        if contagem:
+            cor, n = contagem.most_common(1)[0]
+            if cor != 'indefinida' and n / sum(contagem.values()) >= .75:
+                candidatos[cor] += 1
+    if len(candidatos) == 1:
+        cor, n = candidatos.most_common(1)[0]
+        if n >= 2:
+            return cor
+    return 'indefinida'
 
 
 class Remoto:
@@ -122,7 +137,7 @@ class Remoto:
 
     def conferir_grade(self,a,inicio,fim):
         exigir('Gerenciador de faturamentos' in ler(a,(0,0,820,32))
-               and '07 / FILIAL SC' == ler(a,(13,129,141,153))
+               and re.fullmatch(r'\(?07\s*[/|]\s*FILIAL SC\)?', ler(a,(13,129,141,153)))
                and self.todos(a)
                and ler(a,(145,130,235,155)) == inicio
                and ler(a,(280,130,370,155)) == fim
@@ -196,19 +211,26 @@ class Remoto:
     def amostra_aba(self, inicio, fim, total, codigo, aba):
         """Lê a aba já aberta para revisão; não troca registros nem presume leitura completa."""
         exigir(aba in ('F2', 'F7', 'F8', 'F4'), 'Aba de consulta não autorizada.')
-        exigir(re.fullmatch(r'[0-9]+', codigo), 'Código do movimento inválido.')
         if aba == 'F2':
+            exigir(re.fullmatch(r'[0-9]+', codigo), 'Código do movimento inválido.')
             recorte = self.recorte_f2(inicio, fim, total, codigo)
         else:
+            esperado = numero_faturamento(codigo)
+            exigir(esperado, 'Informe o número da coluna Faturamento da grade.')
             a = self.tela()
-            exigir(self.conferir_grade(a, inicio, fim) == total,
-                   'Quantidade de movimentos mudou.')
-            rodape = ler(a, (960, 604, 1275, 655))
-            cod = re.search(r'Código:\s*(\d+)', rodape)
-            exigir(cod and cod[1] == codigo and 'ENTRADA' in rodape.upper(),
-                   'Entrada ou código do movimento não confirmado.')
-            # Sem calibração da aba nesta resolução, mantenha a tela completa
-            # para revisão visual e jamais trate o OCR como confirmação da aba.
+            titulo = normalizar(ler(a,(0,0,820,32)))
+            cab = normalizar(ler(a,(0,100,570,153)))
+            fat = re.search(r'FATURAMENTO:\s*F[- ]?(\d+)',cab)
+            exigir('GERENCIADOR DE FATURAMENTOS' in titulo and 'FILIAL SC' in titulo
+                   and 'FILIAL SC' in cab and fat and numero_faturamento(fat[1]) == esperado,
+                   'Faturamento ou filial do detalhe não confirmado.')
+            colunas = normalizar(ler(a,(0,210,1260,245)))
+            exigidas = {'F4': ('ITEM','CODIGO','DESCRICAO',r'[QO]UANTIDADE'),
+                        'F7': ('SEQUENCIA',r'\bVENDEDOR\b','COMISSAO'), 'F8': ('CODIGO','DATA','PEDIDO')}
+            exigir(all(re.search(m,colunas) for m in exigidas[aba]), 'Aba aberta não corresponde à consulta solicitada.')
+            # Os filtros e o código interno de F2 desaparecem nestas abas.
+            # O identificador F da grade vincula a amostra; o operador confirma
+            # tipo, período, campos e rolagem antes de utilizar os dados.
             recorte = a
         texto = ler(recorte)
         self.verificar(self.h)

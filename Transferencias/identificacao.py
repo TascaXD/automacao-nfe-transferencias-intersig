@@ -39,7 +39,7 @@ def abrir():
     controles.pack(fill='x')
     codigo = tk.StringVar()
     aba = tk.StringVar(value='F2')
-    ttk.Label(controles, text='Código do movimento aberto').pack(side='left')
+    ttk.Label(controles, text='Código (F2) ou Faturamento (F4/F7/F8)').pack(side='left')
     ttk.Entry(controles, textvariable=codigo, width=12).pack(side='left', padx=5)
     ttk.Combobox(controles, textvariable=aba, values=('F2', 'F7', 'F8', 'F4'), state='readonly', width=5).pack(side='left')
     texto = tk.Text(root, height=8, wrap='word', state='disabled')
