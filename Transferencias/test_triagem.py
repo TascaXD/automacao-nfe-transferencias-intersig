@@ -5,7 +5,8 @@ from triagem import Movimento, selecionar
 
 
 def mov(i, tipo='E'):
-    return Movimento(str(i), date(2026, 1, 2), '07', tipo, True, '359', '9605')
+    return Movimento(str(i), date(2026, 1, 2), '07', tipo, True, '359', '9605',
+                     'roxa' if tipo == 'E' else 'verde')
 
 
 class Teste(unittest.TestCase):
@@ -27,7 +28,7 @@ class Teste(unittest.TestCase):
         self.assertEqual(marco.codigo, '2')
         self.assertEqual(chamadas, ['F2-6', 'F2-2', 'F7-7', 'F7-5', 'F7-4', 'F7-3'])
         self.assertEqual([r[2] for r in linhas],
-                         ['CONSULTAR F8', 'CONSULTAR F8', 'OUTRO RESPONSÁVEL', 'REVISAR'])
+                         ['CONSULTAR F8', 'CONSULTAR F8', 'REVISAR', 'REVISAR'])
 
     def test_bloqueios(self):
         e, s = mov(2), mov(1, 'S')

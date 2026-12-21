@@ -1,6 +1,7 @@
 """Consulta assistida do RemoteApp no layout SC. Somente filtros e navegação."""
 import re
 import time
+from collections import Counter
 from datetime import datetime
 from triagem import selecionar
 import captura as c
@@ -21,10 +22,33 @@ def unico(seq):
     return itens[0]
 
 
+def cor_indicativa(imagem, linha):
+    """Estima a cor de fundo da linha OCR; seleção e mistura ficam indefinidas."""
+    y = int(sum((w['y'] + w['h'] / 2) / 2 for w in linha) / len(linha))
+    contagem = Counter()
+    for yy in range(max(0, y - 3), min(imagem.height, y + 4), 2):
+        for x in range(0, imagem.width, 3):
+            r, g, b = imagem.getpixel((x, yy))[:3]
+            if min(r, g, b) >= 235:
+                contagem['branca'] += 1
+            elif g > r + 18 and g > b + 12:
+                contagem['verde'] += 1
+            elif r > g + 14 and b > g + 14 and abs(r-b) < 100:
+                contagem['roxa'] += 1
+            else:
+                contagem['indefinida'] += 1
+    if not contagem:
+        return 'indefinida'
+    cor, n = contagem.most_common(1)[0]
+    return cor if n / sum(contagem.values()) >= .75 else 'indefinida'
+
+
 class Remoto:
     def __init__(self):
-        self.h = unico(w for w in c.enum(0) if c.u.IsWindowVisible(w)
-                       and c.info(w)[0] == 'RAIL_WINDOW' and c.info(w)[1].startswith('INTERSIG Vendas'))
+        candidatas = [w for w in c.enum(0) if c.u.IsWindowVisible(w)
+                      and c.info(w)[0] == 'RAIL_WINDOW' and c.info(w)[1].startswith('INTERSIG Vendas')]
+        exigir(candidatas, 'Abra o Vendas remoto na filial SC para consultar.')
+        self.h = unico(candidatas)
         self.pid = c.pid(self.h)
         self.parar = False
         self.tela()
@@ -113,7 +137,7 @@ class Remoto:
         rodape = ler(a,(960,604,1275,655))
         cod = re.search(r'Código:\s*(\d+)',rodape)
         exigir(cod and cod[1] == codigo and 'SAÍDA' in rodape
-               and '359' in ler(a,(15,610,465,635)), 'Saída mudou durante a leitura.')
+               and re.search(r'\b359\b', ler(a,(15,610,465,635))), 'Saída mudou durante a leitura.')
         return a.crop((104,634,1074,699))
 
     def filtros(self,inicio,fim):
@@ -151,9 +175,45 @@ class Remoto:
         time.sleep(3)
         return self.conferir_grade(self.tela(),inicio,fim)
 
-    def entradas(self, grade, ler_f2, ler_f7):
+    def entradas(self, grade, ler_f2, ler_f7, **opcoes):
         self.verificar(self.h)
-        return selecionar(grade, ler_f2, ler_f7)
+        return selecionar(grade, ler_f2, ler_f7, **opcoes)
+
+    def amostra_grade(self, inicio, fim, total):
+        """Recorte da página visível; nunca confirma a grade inteira ou a ordenação."""
+        a = self.tela()
+        exigir(self.conferir_grade(a, inicio, fim) == total,
+               'Quantidade de movimentos mudou.')
+        recorte = a.crop((0, 200, a.width, 548))
+        linhas = c.positioned_lines(c.words(recorte))
+        exigir(linhas, 'Nenhuma linha legível na grade visível.')
+        texto = '\n'.join(f'[{cor_indicativa(recorte, linha)}] ' +
+                          ' '.join(w['text'] for w in linha) for linha in linhas)
+        self.verificar(self.h)
+        return ('Amostra parcial da grade; cores indicativas, conferir imagem.\n'
+                f'Total informado pelo Vendas: {total}\n{texto}', recorte)
+
+    def amostra_aba(self, inicio, fim, total, codigo, aba):
+        """Lê a aba já aberta para revisão; não troca registros nem presume leitura completa."""
+        exigir(aba in ('F2', 'F7', 'F8', 'F4'), 'Aba de consulta não autorizada.')
+        exigir(re.fullmatch(r'[0-9]+', codigo), 'Código do movimento inválido.')
+        if aba == 'F2':
+            recorte = self.recorte_f2(inicio, fim, total, codigo)
+        else:
+            a = self.tela()
+            exigir(self.conferir_grade(a, inicio, fim) == total,
+                   'Quantidade de movimentos mudou.')
+            rodape = ler(a, (960, 604, 1275, 655))
+            cod = re.search(r'Código:\s*(\d+)', rodape)
+            exigir(cod and cod[1] == codigo and 'ENTRADA' in rodape.upper(),
+                   'Entrada ou código do movimento não confirmado.')
+            # Sem calibração da aba nesta resolução, mantenha a tela completa
+            # para revisão visual e jamais trate o OCR como confirmação da aba.
+            recorte = a
+        texto = ler(recorte)
+        self.verificar(self.h)
+        return (f'Amostra para revisão de {aba}, movimento {codigo}. '
+                'Confirme a aba, todos os campos e eventual rolagem.\n' + texto, recorte)
 
     def compras(self):
         self.abrir(True)

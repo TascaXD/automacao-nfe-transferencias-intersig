@@ -1,7 +1,8 @@
 import unittest
 from unittest.mock import patch
 
-from remoto import Remoto
+from PIL import Image
+from remoto import Remoto, cor_indicativa
 
 
 class TesteGrade(unittest.TestCase):
@@ -34,8 +35,44 @@ class TesteGrade(unittest.TestCase):
         for box, novo in [((996,177,1097,198),'ENTRADAS'),
                           ((360,548,1200,581),'Qtde: 11 -'),
                           ((960,604,1275,655),'Código: 1234 SAÍDA'),
+                          ((15,610,465,635),'1359 / TRANSFERENCIA'),
                           ((145,130,235,155),'02/12/2026'),
                           ((13,129,141,153),'02 / MATRIZ')]:
             with self.subTest(box=box), patch.dict(self.campos, {box: novo}):
                 with self.assertRaises(ValueError):
                     self.ler()
+
+    def test_cor_indicativa(self):
+        linha = [{'y': 8, 'h': 12}]
+        for rgb, cor in [((220, 255, 220), 'verde'),
+                         ((235, 190, 240), 'roxa'),
+                         ((255, 255, 255), 'branca'),
+                         ((255, 144, 45), 'indefinida')]:
+            with self.subTest(cor=cor):
+                self.assertEqual(cor_indicativa(Image.new('RGB', (250, 30), rgb), linha), cor)
+
+        imagem = Image.new('RGB', (250, 30), (220, 255, 220))
+        imagem.paste((235, 190, 240), (125, 0, 250, 30))
+        self.assertEqual(cor_indicativa(imagem, linha), 'indefinida')
+
+    def test_amostra_grade_e_parcial(self):
+        self.app.tela = lambda: Image.new('RGB', (1301, 769), (235, 190, 240))
+        self.app.conferir_grade = lambda *args: 10
+        self.app.verificar = lambda *args: None
+        self.app.h = 1
+        palavras = [{'text': '123', 'x': 2, 'y': 8, 'h': 12}]
+        with patch('remoto.c.words', return_value=palavras):
+            texto, imagem = self.app.amostra_grade('01/12/2026', '15/12/2026', 10)
+            self.assertIn('Amostra parcial', texto)
+            self.assertIn('[roxa] 123', texto)
+            self.assertEqual(imagem.size, (1301, 348))
+            with self.assertRaisesRegex(ValueError, 'Quantidade de movimentos mudou'):
+                self.app.amostra_grade('01/12/2026', '15/12/2026', 9)
+
+    def test_amostra_aba_recusa_movimento_nao_confirmado(self):
+        self.app.conferir_grade = lambda *args: 10
+        with patch('remoto.ler', return_value='Código: 123 ENTRADA'):
+            with self.assertRaisesRegex(ValueError, 'não confirmado'):
+                self.app.amostra_aba('01/12/2026', '15/12/2026', 10, '124', 'F7')
+        with self.assertRaisesRegex(ValueError, 'não autorizada'):
+            self.app.amostra_aba('01/12/2026', '15/12/2026', 10, '123', 'F9')

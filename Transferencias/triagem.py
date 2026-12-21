@@ -14,6 +14,7 @@ class Movimento:
     valido: bool | None
     transacao: str = ''
     cliente: str = ''
+    cor: str = ''
 
 
 def normalizar(texto):
@@ -21,8 +22,15 @@ def normalizar(texto):
     return ' '.join(''.join(c for c in letras if not unicodedata.combining(c)).split())
 
 
-def selecionar(grade, ler_f2, ler_f7):
-    """F2 e F7 devolvem (código relido, texto completo) ou texto None em dúvida."""
+def selecionar(grade, ler_f2, ler_f7, *, marco_confirmado=None, vendedores_confirmados=()):
+    """F2 e F7 devolvem (código relido, texto completo) ou texto None em dúvida.
+
+    O marco excepcional é o código interno de movimento confirmado pelo operador,
+    válido apenas nesta consulta. Os vendedores adicionais exigem vínculo verificado.
+    """
+    vendedores = {'LUCAS SC', 'SUSANA'} | {normalizar(v) for v in vendedores_confirmados if v and v.strip()}
+    if marco_confirmado is not None and (not isinstance(marco_confirmado, str) or not marco_confirmado.isdecimal()):
+        raise ValueError('Código do marco excepcional inválido.')
     vistos = set()
     entradas = []
     anterior = date.max
@@ -32,14 +40,29 @@ def selecionar(grade, ler_f2, ler_f7):
             raise ValueError('Confira empresa, situação, sequência e identificação dos movimentos.')
         vistos.add(m.codigo)
         anterior = m.dia
-        if not m.valido:
+        if m.cor not in ('branca', 'roxa', 'verde'):
+            raise ValueError('Cor da linha não confirmada.')
+        if m.cor == 'branca' or not m.valido:
+            if m.codigo == marco_confirmado:
+                raise ValueError('Marco excepcional inválido ou em linha branca.')
             continue
+        if (m.tipo, m.cor) not in (('E', 'roxa'), ('S', 'verde')):
+            raise ValueError('Tipo de movimento incompatível com a cor da linha.')
         if m.tipo == 'E':
+            if m.codigo == marco_confirmado:
+                raise ValueError('Marco excepcional precisa ser uma saída para a Matriz.')
             entradas.append(m)
             continue
         if not m.transacao.isdecimal() or not m.cliente.isdecimal():
             raise ValueError('Saída sem rota confirmada.')
         if (m.transacao, m.cliente) != ('359', '9605'):
+            if m.codigo == marco_confirmado:
+                raise ValueError('Rota do marco excepcional diferente de SC → Matriz.')
+            continue
+        if marco_confirmado is not None:
+            if m.codigo == marco_confirmado:
+                marco = m
+                break
             continue
         codigo, obs = ler_f2(m)
         if codigo != m.codigo or obs is None:
@@ -48,6 +71,8 @@ def selecionar(grade, ler_f2, ler_f7):
             marco = m
             break
     else:
+        if marco_confirmado is not None:
+            raise ValueError('Marco excepcional não encontrado no período.')
         raise ValueError('Nenhuma transferência com cotação confirmada no período.')
 
     resultado = []
@@ -57,9 +82,9 @@ def selecionar(grade, ler_f2, ler_f7):
             raise ValueError('Registro alterado em F7.')
         operador = normalizar(nome or '')
         status = 'REVISAR'
-        if operador in ('LUCAS SC', 'SUSANA'):
+        if operador in vendedores:
             status = 'CONSULTAR F8'
-        elif operador:
+        elif operador and not re.search(r'\b(?:LUCAS|SUSANA)\b', operador):
             status = 'OUTRO RESPONSÁVEL'
         resultado.append((entrada, nome, status))
     return marco, resultado

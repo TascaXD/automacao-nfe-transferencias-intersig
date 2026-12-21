@@ -1,5 +1,15 @@
 # Transferências Syma
 
+## Identificação assistida (Vendas remoto)
+
+Abra **Identificar Transferencias.cmd**. Com o Vendas remoto na filial SC em janela restaurada de 1301 × 769, consulte a grade pelo período. O painel mostra apenas a página visível, com cores indicativas e imagem; role no Vendas e use **Ler página visível** novamente. Para F2, F7, F8 ou F4, abra a aba no Vendas, informe o código do movimento e leia a amostra. Observe os campos completos e eventuais rolagens.
+
+Depois de conferir os pedidos vinculados, destino, SKU interno, quantidade recebida e transferências anteriores no ERP, registre cada item com referência única de nota/item. A lista dessas compras fica em memória durante a sessão. A prévia não comprova que todas as entradas foram analisadas.
+
+Abra **Solicitações manuais e lista consolidada** para anotar SKU, quantidade e observação. A data é registrada automaticamente. Os registros podem ser editados ou excluídos e persistem localmente entre sessões em `%LOCALAPPDATA%\Syma\Transferencias\solicitacoes.sqlite3`. A prévia soma o saldo das compras conferidas às solicitações, preservando os zeros iniciais do SKU e permitindo revisar referências. Nenhuma solicitação é baixada automaticamente nesta etapa.
+
+A varredura automática integral das linhas, F2/F7/F8, Compra e F4 ainda requer calibração e homologação no Vendas remoto real. Os testes sintéticos validam triagem, persistência, consolidação e capturas; a identificação de todas as compras pendentes ainda depende da conferência manual.
+
 ## Piloto SC → Matriz
 
 Abra **Abrir Transferencias.cmd** no Windows. Informe o CNPJ da filial SC que recebeu a compra. Clique em **Adicionar XMLs** e selecione uma ou mais NF-e de fornecedores. Selecione uma linha para consultar os itens. **Retirar da prévia** remove apenas a nota do lote em memória. Fechar a janela descarta o lote.
