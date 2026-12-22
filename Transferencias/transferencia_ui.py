@@ -8,11 +8,13 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from fluxo_transferencia import executar_transferencia
+from janela import ativar_dpi_aware, preparar_janela_intersig
 from remoto import Remoto
 from solicitacoes import Solicitacoes, formatar
 
 
 def abrir():
+    ativar_dpi_aware()
     root = tk.Tk()
     root.title('Transferências SC → Matriz')
     root.geometry('760x520')
@@ -56,7 +58,7 @@ def abrir():
 
     acoes = ttk.Frame(aba_run)
     acoes.pack(fill='x', pady=6)
-    estado = tk.StringVar(value='Deixe o Vendas remoto aberto na Filial SC (1301 × 769) e clique em Criar transferência.')
+    estado = tk.StringVar(value='Deixe o Vendas remoto aberto na Filial SC (Consulta [F2]) e clique em Criar transferência.')
     ttk.Label(aba_run, textvariable=estado, wraplength=700).pack(anchor='w', pady=(4, 8))
 
     log = tk.Text(aba_run, height=16, wrap='word', state='disabled')
@@ -91,6 +93,7 @@ def abrir():
 
         def trabalho():
             nonlocal remoto
+            preparar_janela_intersig()
             remoto = Remoto()
             return executar_transferencia(
                 remoto,

@@ -18,7 +18,7 @@ def pid(h):
  p=t.DWORD();u.GetWindowThreadProcessId(h,c.byref(p));return p.value
 
 from pathlib import Path
-from PIL import Image
+from PIL import Image, ImageGrab
 
 class ConsultaIncompleta(ValueError):
     pass
@@ -38,7 +38,27 @@ def capture(h):
     old=g.SelectObject(mem,bmp)
     try:
         if not u.PrintWindow(h,mem,2):
-            raise ConsultaIncompleta('O Windows não conseguiu ler a janela do Intersig.')
+            # RemoteApp pode recusar PrintWindow mesmo estando visível.
+            # Só usar pixels da tela com a janela confirmada em primeiro plano.
+            foco = u.GetForegroundWindow()
+            if not foco or pid(foco) != pid(h) or u.IsIconic(h):
+                raise ConsultaIncompleta('O Windows não conseguiu ler a janela do Intersig.')
+            u.WindowFromPoint.argtypes = (t.POINT,)
+            u.WindowFromPoint.restype = t.HWND
+            u.GetAncestor.argtypes = (t.HWND, t.UINT)
+            u.GetAncestor.restype = t.HWND
+            margem = min(25, width // 4, height // 4)
+            pontos = [(x, y) for x in (margem, width // 2, width - margem)
+                      for y in (margem, height // 4, height // 2, height - margem)]
+            for x, y in pontos:
+                alvo = u.WindowFromPoint(t.POINT(r.left + x, r.top + y))
+                if alvo != h and u.GetAncestor(alvo, 2) != h:
+                    raise ConsultaIncompleta('A janela de consulta está encoberta.')
+            imagem = ImageGrab.grab(bbox=(r.left, r.top, r.right, r.bottom)).convert('RGB')
+            atual = rect(h)
+            if u.GetForegroundWindow() != foco or (atual.left, atual.top, atual.right, atual.bottom) != (r.left, r.top, r.right, r.bottom):
+                raise ConsultaIncompleta('A janela mudou durante a captura.')
+            return imagem
         import struct
         g.SelectObject(mem,old)
         header=struct.pack('<IiiHHIIiiII',40,width,-height,1,32,0,width*height*4,0,0,0,0)

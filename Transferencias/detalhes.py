@@ -1,6 +1,6 @@
 """Extrai candidatos dos detalhes de consulta do Vendas remoto.
 
-As coordenadas são as da janela restaurada de 1301 x 769. A cobertura da
+As áreas seguem as âncoras do layout da janela. A cobertura da
 grade só é considerada completa mediante contador explícito; uma amostra
 legível não prova que todos os registros estão visíveis.
 """
@@ -10,6 +10,7 @@ import re
 from PIL import Image, ImageOps
 
 import captura as c
+from layout import Layout
 from remoto import numero_faturamento, faturamento_detalhe
 from triagem import normalizar
 
@@ -94,7 +95,7 @@ def _colunas_f4(imagem):
         'total': (650, 740),
     }
     try:
-        palavras = c.words(imagem.crop((0, 210, 1260, 245)))
+        palavras = c.words(imagem.crop(Layout.de(imagem).caixa((0, 210, 1260, 245), horizontal='estender', vertical='topo')))
     except Exception:
         return padrao
 
@@ -134,14 +135,12 @@ def _colunas_f4(imagem):
 
 
 def _identidade(imagem, faturamento, aba):
-    if imagem.size != (1301, 769):
-        return ['Layout de detalhe não homologado.']
     titulo = normalizar(_texto(imagem, (0, 0, 820, 32)))
     esperado = numero_faturamento(faturamento)
     if ('GERENCIADOR DE FATURAMENTOS' not in titulo or 'FILIAL SC' not in titulo
             or not esperado or faturamento_detalhe(imagem) != esperado):
         return ['Faturamento ou filial do detalhe não confirmado.']
-    colunas = normalizar(_texto(imagem, (0, 210, 1260, 245)))
+    colunas = normalizar(_texto(imagem, Layout.de(imagem).caixa((0, 210, 1260, 245), horizontal='estender', vertical='topo')))
     exigidas = {'F4': ('ITEM', 'CODIGO', 'DESCRICAO', r'[QO]UANTIDADE'),
                 'F8': ('CODIGO', 'DATA', 'PEDIDO')}
     if not all(re.search(m, colunas) for m in exigidas[aba]):
@@ -150,7 +149,7 @@ def _identidade(imagem, faturamento, aba):
 
 
 def _contador(imagem, total_esperado, encontrados, pendencias, fim_visivel=False):
-    texto = normalizar(_texto(imagem, (0, 605, 1300, 700)))
+    texto = normalizar(_texto(imagem, Layout.de(imagem).caixa((0, 605, 1300, 700), horizontal='estender', vertical='baixo')))
     totais = set(int(n) for n in re.findall(r'\bQTDE\s*:\s*(\d+)\s*-', texto))
     if len(totais) > 1:
         pendencias.append('Contagem de registros ambígua.')
@@ -175,7 +174,7 @@ def _contador(imagem, total_esperado, encontrados, pendencias, fim_visivel=False
 
 def _fornecedor(imagem):
     # Só campos identificados explicitamente servem de evidência de fornecedor.
-    linhas = _linhas(imagem, (0, 100, 1260, 209))
+    linhas = _linhas(imagem, Layout.de(imagem).caixa((0, 100, 1260, 209), horizontal='estender', vertical='topo'))
     valores = []
     for linha in linhas:
         texto = ' '.join(w['text'] for w in linha)
@@ -204,13 +203,13 @@ def filial_sc(texto):
 def _fim_grade(imagem, linhas):
     if not isinstance(imagem, Image.Image):
         return False
-    ultimo = max((235 + (w['y'] + w['h']) / 2 for linha in linhas for w in linha), default=235)
+    ultimo = max((Layout.de(imagem).topo(235) + (w['y'] + w['h']) / 2 for linha in linhas for w in linha), default=Layout.de(imagem).topo(235))
     inicio = int(ultimo) + 6
     # Área realmente vazia após o último registro, incluindo o limite
     # inferior da grade e sem a barra de rolagem.
-    if inicio > 575:
+    if inicio > Layout.de(imagem).baixo(575):
         return False
-    faixa = imagem.crop((25, inicio, 1248, 617)).convert('L')
+    faixa = imagem.crop((Layout.de(imagem).esquerda(25), inicio, Layout.de(imagem).direita(1248), Layout.de(imagem).baixo(617))).convert('L')
     return faixa.getextrema()[0] >= 245
 
 
@@ -227,11 +226,11 @@ def _quantidade_celula(imagem, linha, texto):
     # ou inserir vírgula; só aceitar resultado com separador efetivamente lido.
     if not re.fullmatch(r'\d+\s+\d{1,4}', texto):
         return None
-    y = 235 + round(sum((w['y'] + w['h']/2)/2 for w in linha) / len(linha))
-    caixa = (500, y-10, 560, y+10)
+    y = Layout.de(imagem).topo(235) + round(sum((w['y'] + w['h']/2)/2 for w in linha) / len(linha))
+    caixa = Layout.de(imagem).caixa((500, y-10, 560, y+10), vertical='real')
     individual = _texto(imagem, caixa)
     if ',' not in individual and isinstance(imagem, Image.Image):
-        recorte = imagem.crop((500, y-12, 558, y+6))
+        recorte = imagem.crop(Layout.de(imagem).caixa((500, y-12, 558, y+6), vertical='real'))
         grande = ImageOps.expand(recorte.resize((recorte.width*4, recorte.height*4)), 12, 'white')
         individual = ' '.join(w['text'] for w in c.words(grande))
     if ',' not in individual or re.sub(r'\D', '', individual) != re.sub(r'\D', '', texto):
@@ -246,7 +245,7 @@ def ler_f4(imagem, faturamento, *, total_esperado=None):
     faixas = _colunas_f4(imagem)
     itens = []
     vistos = set()
-    linhas = _linhas(imagem, (0, 235, 1260, 605))
+    linhas = _linhas(imagem, Layout.de(imagem).caixa((0, 235, 1260, 605), horizontal='estender', vertical='estender'))
     for linha in linhas:
         item = _campo(linha, *faixas['item'])
         sku = _campo(linha, *faixas['codigo'])
@@ -304,7 +303,7 @@ def ler_f8(imagem, faturamento, *, total_esperado=None):
     if pendencias:
         return LeituraF8((), tuple(pendencias), False)
     pedidos = []
-    linhas = _linhas(imagem, (0, 235, 1260, 605))
+    linhas = _linhas(imagem, Layout.de(imagem).caixa((0, 235, 1260, 605), horizontal='estender', vertical='estender'))
     for linha in linhas:
         codigo = _campo(linha, 18, 102)
         data = _campo(linha, 180, 270)
@@ -322,9 +321,9 @@ def ler_f8(imagem, faturamento, *, total_esperado=None):
     # Conferir o campo Código isolado, com dois limiares, e garantir que
     # toda a área após a primeira linha esteja visualmente vazia.
     if not linhas and isinstance(imagem, Image.Image):
-        fundo = imagem.crop((25, 254, 1273, 649)).convert('L')
+        fundo = imagem.crop(Layout.de(imagem).caixa((25, 254, 1273, 649), horizontal='estender', vertical='estender')).convert('L')
         if fundo.getextrema()[0] >= 245:
-            recorte = imagem.crop((26, 239, 99, 252)).getchannel('R')
+            recorte = imagem.crop(Layout.de(imagem).caixa((26, 239, 99, 252))).getchannel('R')
             if total_esperado is None and recorte.getextrema()[0] < 130:
                 total_esperado = 1
             leituras = []
@@ -345,17 +344,17 @@ def ler_compra(imagem, pedido, *, fornecedor_esperado=None):
     pendencias = []
     filial = fornecedor = ''
     observacoes = ('', '')
-    if imagem.size != (1301, 769) or not re.fullmatch(r'\d{3,9}', pedido):
+    if not re.fullmatch(r'\d{3,9}', pedido):
         return LeituraCompra(pedido, filial, fornecedor, observacoes, ('Layout ou pedido inválido.',), False)
     titulo = normalizar(_texto(imagem, (0, 0, 820, 32)))
     if 'PEDIDOS DE COMPRA' not in titulo or 'FILIAL SC' not in titulo:
         pendencias.append('Tela ou filial da consulta de compra não confirmada.')
-    total = normalizar(_texto(imagem, (1100, 614, 1287, 638)))
+    total = normalizar(_texto(imagem, Layout.de(imagem).caixa((1100, 614, 1287, 638), horizontal='direita', vertical='baixo')))
     if not re.search(r'\bQTDE\s*:\s*1\s*-', total):
         pendencias.append('Resultado único do pedido não confirmado.')
     # O vínculo exige que o código esteja na coluna própria, não apenas em
     # algum valor/observação da linha. Cabeçalhos faltantes bloqueiam o vínculo.
-    cabecalho = c.words(imagem.crop((0, 245, 1280, 277)))
+    cabecalho = c.words(imagem.crop(Layout.de(imagem).caixa((0, 245, 1280, 277), horizontal='estender', vertical='topo')))
     colunas = [(normalizar(w['text']), w['x'] / 2) for w in cabecalho]
 
     def localizar(nome):
@@ -371,7 +370,7 @@ def ler_compra(imagem, pedido, *, fornecedor_esperado=None):
             fim = min(proximas, default=1280)
             return _campo(linha, x, fim)
 
-        candidatas = [l for l in _linhas(imagem, (0, 277, 1280, 330))
+        candidatas = [l for l in _linhas(imagem, Layout.de(imagem).caixa((0, 277, 1280, 330), horizontal='estender', vertical='topo'))
                       if campo_coluna(l, cod_x) == pedido]
         if len(candidatas) != 1:
             pendencias.append('Código do pedido não localizado de forma única na coluna própria.')
@@ -382,7 +381,7 @@ def ler_compra(imagem, pedido, *, fornecedor_esperado=None):
                 pendencias.append('Empresa do pedido não confirmada como filial 07.')
             if not fornecedor_confere(fornecedor, fornecedor_esperado):
                 pendencias.append('Fornecedor do pedido não conferido com o faturamento.')
-    obs = imagem.crop((385, 638, 1280, 723))
+    obs = imagem.crop(Layout.de(imagem).observacoes_compra)
     rotulos = [_texto(obs, (0, 3, 115, 42)), _texto(obs, (0, 43, 115, 80))]
     if not all('OBSERVA' in normalizar(t) for t in rotulos):
         pendencias.append('Rótulos das duas observações não confirmados.')
