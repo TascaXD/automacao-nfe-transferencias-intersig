@@ -43,10 +43,12 @@ class TesteGrade(unittest.TestCase):
     def test_faturamento_por_celula_isolada_sem_inventar_digitos(self):
         imagem=Image.new('RGB',(1301,769),'white')
         with patch('remoto.ler',side_effect=['FILIAL SC Faturamento:','FILIAL SC Faturamento: OI',
-                                               'F000000123','F-000000123','F-OO0000123']):
+                                               'F000000123','F-000000123','F-OO0000123',
+                                               '*000000123','E-000000123','F000000123']):
             self.assertEqual(faturamento_detalhe(imagem),'123')
         with patch('remoto.ler',side_effect=['FILIAL SC Faturamento: F000000124','FILIAL SC Faturamento:',
-                                               'F000000123','F-000000123','F-OO0000123']):
+                                               'F000000123','F-000000123','F-OO0000123',
+                                               '*000000123','E-000000123','F000000123']):
             self.assertIsNone(faturamento_detalhe(imagem))
 
     def test_interrupcao(self):

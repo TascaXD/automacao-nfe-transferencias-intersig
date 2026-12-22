@@ -72,6 +72,17 @@ class TestVarredura(unittest.TestCase):
                 scan.selecionar(15,'grade')
         app.tecla.assert_not_called()
 
+    def test_subida_confirma_cada_movimento_previamente_lido(self):
+        app=Mock()
+        scan=Varredura(app,'01/12/2026','21/12/2026')
+        scan.conferir=Mock()
+        scan.movimentos_vistos={20:('120','S'),19:('119','E'),18:('118','E')}
+        with patch('varredura.codigo_f2',side_effect=[('120','S'),('119','E'),('118','E')]), \
+             patch('varredura.linha_ativa',return_value=513):
+            scan.mover_grade('grade',20,18)
+        self.assertEqual(scan.posicao,(18,'118','E'))
+        self.assertEqual([c.args[0] for c in app.tecla.call_args_list],[38,38])
+
     def test_contorno_localiza_linha_ativa(self):
         a=Image.new('RGB',(1301,769),'white')
         a.paste((0,0,0),(33,513+9,130,513+11))

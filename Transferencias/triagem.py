@@ -22,6 +22,21 @@ def normalizar(texto):
     return ' '.join(''.join(c for c in letras if not unicodedata.combining(c)).split())
 
 
+def compra_sc(transacao):
+    return transacao == '357'
+
+
+def classificar_vendedor(nome, adicionais=()):
+    nome = normalizar(nome or '')
+    # F7 pode incluir código e indicador antes do nome do vendedor.
+    nome = re.sub(r'^(?:\d+\s+)+', '', nome)
+    if nome in adicionais or re.fullmatch(r'(?:LUCAS|SUSANA)(?:[ /]+[A-Z]+)*', nome):
+        return 'CONSULTAR F8'
+    if nome and re.fullmatch(r'[A-Z]+(?: [A-Z]+)*', nome):
+        return 'OUTRO RESPONSÁVEL'
+    return 'REVISAR'
+
+
 def selecionar(grade, ler_f2, ler_f7, *, marco_confirmado=None, vendedores_confirmados=()):
     """F2 e F7 devolvem (código relido, texto completo) ou texto None em dúvida.
 
@@ -51,7 +66,10 @@ def selecionar(grade, ler_f2, ler_f7, *, marco_confirmado=None, vendedores_confi
         if m.tipo == 'E':
             if m.codigo == marco_confirmado:
                 raise ValueError('Marco excepcional precisa ser uma saída para a Matriz.')
-            entradas.append(m)
+            if not m.transacao.isdecimal():
+                raise ValueError('Transação da entrada não confirmada.')
+            if compra_sc(m.transacao):
+                entradas.append(m)
             continue
         if not m.transacao.isdecimal() or not m.cliente.isdecimal():
             raise ValueError('Saída sem rota confirmada.')
@@ -80,11 +98,6 @@ def selecionar(grade, ler_f2, ler_f7, *, marco_confirmado=None, vendedores_confi
         codigo, nome = ler_f7(entrada)
         if codigo != entrada.codigo:
             raise ValueError('Registro alterado em F7.')
-        operador = normalizar(nome or '')
-        status = 'REVISAR'
-        if operador in vendedores:
-            status = 'CONSULTAR F8'
-        elif operador and not re.search(r'\b(?:LUCAS|SUSANA)\b', operador):
-            status = 'OUTRO RESPONSÁVEL'
+        status = classificar_vendedor(nome, vendedores)
         resultado.append((entrada, nome, status))
     return marco, resultado

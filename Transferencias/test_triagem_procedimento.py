@@ -8,7 +8,7 @@ from triagem import Movimento, selecionar
 
 def mov(codigo, tipo='E', cor='roxa'):
     return Movimento(str(codigo), date(2026, 12, 15), '07',
-                     tipo, True, '359', '9605', cor)
+                     tipo, True, '357' if tipo == 'E' else '359', '9605', cor)
 
 
 class TestProcedimento(unittest.TestCase):
@@ -88,11 +88,11 @@ class TestProcedimento(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'não encontrado'):
             selecionar([mov(8), mov(7, 'S', 'verde')], self.fail, self.fail, marco_confirmado='6')
 
-    def test_nome_completo_precisa_de_vinculo_confirmado(self):
+    def test_nome_completo_lucas_e_outro_responsavel(self):
         grade = [mov(8), mov(7), mov(6, 'S', 'verde')]
         f2 = lambda m: (m.codigo, 'Cotação')
         f7 = lambda m: (m.codigo, {'8': 'Lucas Exemplo', '7': 'Outro vendedor'}[m.codigo])
         _, linhas = selecionar(grade, f2, f7)
-        self.assertEqual([linha[2] for linha in linhas], ['REVISAR', 'OUTRO RESPONSÁVEL'])
+        self.assertEqual([linha[2] for linha in linhas], ['CONSULTAR F8', 'OUTRO RESPONSÁVEL'])
         _, linhas = selecionar(grade, f2, f7, vendedores_confirmados=('Lucas Exemplo',))
         self.assertEqual([linha[2] for linha in linhas], ['CONSULTAR F8', 'OUTRO RESPONSÁVEL'])

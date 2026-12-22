@@ -3,13 +3,13 @@ from datetime import date
 from decimal import Decimal
 
 from fluxo_identificacao import (ItensEntrada, ItemRecebido, PedidoCompra,
-                                Vinculos, destino_matriz, identificar)
+                                Vinculos, destino_compra, destino_matriz, identificar)
 from solicitacoes import Solicitacao, consolidar
 from triagem import Movimento
 
 
 def movimento(codigo='101'):
-    return Movimento(codigo, date(2026, 12, 20), '07', 'E', True, cor='roxa')
+    return Movimento(codigo, date(2026, 12, 20), '07', 'E', True, '357', cor='roxa')
 
 
 class TesteIdentificacao(unittest.TestCase):
@@ -30,6 +30,9 @@ class TesteIdentificacao(unittest.TestCase):
                             ('Matriz', 'Deixar SC'), ('', ''), ('Confirmar Matriz?', ''),
                             ('Enviar para matriz exceto item 2', ''), ('Matriz', None)]:
             self.assertFalse(destino_matriz(observacoes))
+        self.assertEqual(destino_compra(('Pedido cliente por SC mesmo','Outra indicação')), 'SC')
+        self.assertEqual(destino_compra(('Vendido cliente por SC, precisa transp.', '')), 'SC')
+        self.assertIsNone(destino_compra(('Vendido cliente por SC, enviar Matriz', '')))
 
     def test_multiplos_pedidos_e_itens_mesmo_sku(self):
         r = self.executar()
@@ -49,7 +52,7 @@ class TesteIdentificacao(unittest.TestCase):
         self.assertFalse(r.completo)
         self.assertFalse(r.compras)
         self.assertEqual(len(r.entradas[0].itens), 2)
-        self.assertIn('21', r.entradas[0].pendencias[0])
+        self.assertIn('destinos diferentes', r.entradas[0].pendencias[0])
 
     def test_vinculos_incompletos_bloqueiam(self):
         for vinculo in [Vinculos('999', ('20',), True), Vinculos('101', ('20',), False),

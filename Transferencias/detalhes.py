@@ -7,6 +7,7 @@ legível não prova que todos os registros estão visíveis.
 from dataclasses import dataclass
 from decimal import Decimal
 import re
+from PIL import Image, ImageOps
 
 import captura as c
 from remoto import numero_faturamento, faturamento_detalhe
@@ -83,7 +84,7 @@ def _identidade(imagem, faturamento, aba):
     return []
 
 
-def _contador(imagem, total_esperado, encontrados, pendencias):
+def _contador(imagem, total_esperado, encontrados, pendencias, fim_visivel=False):
     texto = normalizar(_texto(imagem, (0, 605, 1300, 700)))
     totais = set(int(n) for n in re.findall(r'\bQTDE\s*:\s*(\d+)\s*-', texto))
     if len(totais) > 1:
@@ -98,6 +99,8 @@ def _contador(imagem, total_esperado, encontrados, pendencias):
             pendencias.append('Contagem da tela difere da esperada.')
             return
         contador = total_esperado
+    if contador is None and fim_visivel:
+        return encontrados
     if contador is None or contador < 1:
         pendencias.append('Não foi possível comprovar o total ou o fim da grade.')
     elif contador != encontrados:
@@ -117,6 +120,35 @@ def _fornecedor(imagem):
     return valores[0] if len(valores) == 1 else ''
 
 
+def codigo_fornecedor(texto):
+    m = re.match(r'\s*(\d+)\s*(?:/|$)', texto or '')
+    return m[1] if m else ''
+
+
+def fornecedor_confere(a, b):
+    if not a or not b:
+        return False
+    ca, cb = codigo_fornecedor(a), codigo_fornecedor(b)
+    return ca == cb if ca and cb else normalizar(a) == normalizar(b)
+
+
+def filial_sc(texto):
+    return bool(re.fullmatch(r'0?7(?:\s*[-/|]\s*[A-Z ]*SC)?', normalizar(texto)))
+
+
+def _fim_grade(imagem, linhas):
+    if not isinstance(imagem, Image.Image):
+        return False
+    ultimo = max((235 + (w['y'] + w['h']) / 2 for linha in linhas for w in linha), default=235)
+    inicio = int(ultimo) + 6
+    # Área realmente vazia após o último registro, incluindo o limite
+    # inferior da grade e sem a barra de rolagem.
+    if inicio > 575:
+        return False
+    faixa = imagem.crop((25, inicio, 1248, 617)).convert('L')
+    return faixa.getextrema()[0] >= 245
+
+
 def _quantidade(texto):
     if not re.fullmatch(r'(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d{1,4})?', texto):
         return None
@@ -133,6 +165,10 @@ def _quantidade_celula(imagem, linha, texto):
     y = 235 + round(sum((w['y'] + w['h']/2)/2 for w in linha) / len(linha))
     caixa = (500, y-10, 560, y+10)
     individual = _texto(imagem, caixa)
+    if ',' not in individual and isinstance(imagem, Image.Image):
+        recorte = imagem.crop((500, y-12, 558, y+6))
+        grande = ImageOps.expand(recorte.resize((recorte.width*4, recorte.height*4)),12,'white')
+        individual = ' '.join(w['text'] for w in c.words(grande))
     if ',' not in individual or re.sub(r'\D', '', individual) != re.sub(r'\D', '', texto):
         return None
     return _quantidade(individual)
@@ -144,7 +180,8 @@ def ler_f4(imagem, faturamento, *, total_esperado=None):
         return LeituraF4((), tuple(pendencias), False)
     itens = []
     vistos = set()
-    for linha in _linhas(imagem, (0, 235, 1260, 605)):
+    linhas = _linhas(imagem, (0, 235, 1260, 605))
+    for linha in linhas:
         item = _campo(linha, 18, 86)
         sku = _campo(linha, 86, 140)
         qtd = _campo(linha, 490, 560)
@@ -169,7 +206,7 @@ def ler_f4(imagem, faturamento, *, total_esperado=None):
         pendencias.append('Nenhum item de produto legível.')
     elif [int(i.item) for i in itens] != list(range(1, len(itens) + 1)):
         pendencias.append('Sequência de itens descontínua; possível rolagem ou omissão.')
-    total = _contador(imagem, total_esperado, len(itens), pendencias)
+    total = _contador(imagem, total_esperado, len(itens), pendencias, _fim_grade(imagem, linhas))
     return LeituraF4(tuple(itens), tuple(dict.fromkeys(pendencias)), not pendencias, total, _fornecedor(imagem))
 
 
@@ -178,7 +215,8 @@ def ler_f8(imagem, faturamento, *, total_esperado=None):
     if pendencias:
         return LeituraF8((), tuple(pendencias), False)
     pedidos = []
-    for linha in _linhas(imagem, (0, 235, 1260, 605)):
+    linhas = _linhas(imagem, (0, 235, 1260, 605))
+    for linha in linhas:
         codigo = _campo(linha, 18, 102)
         data = _campo(linha, 180, 270)
         if not codigo and not data:
@@ -190,9 +228,27 @@ def ler_f8(imagem, faturamento, *, total_esperado=None):
             pendencias.append('Pedido repetido na grade; vínculo precisa de revisão.')
             continue
         pedidos.append(codigo)
-    if not pedidos:
+    fim_visivel = _fim_grade(imagem, linhas)
+    # A linha selecionada laranja do RemoteApp pode sumir no OCR geral.
+    # Conferir o campo Código isolado, com dois limiares, e garantir que
+    # toda a área após a primeira linha esteja visualmente vazia.
+    if not linhas and isinstance(imagem, Image.Image):
+        fundo = imagem.crop((25,254,1273,649)).convert('L')
+        if fundo.getextrema()[0] >= 245:
+            recorte = imagem.crop((26,239,99,252)).getchannel('R')
+            if total_esperado is None and recorte.getextrema()[0] < 130:
+                total_esperado=1
+            leituras = []
+            for limiar in (180,210):
+                alto = recorte.point(lambda pixel: 255 if pixel > limiar else 0)
+                alto = ImageOps.expand(alto.resize((alto.width*4,alto.height*4)),20,'white')
+                leituras.append(' '.join(w['text'] for w in c.words(alto)))
+            if leituras[0] == leituras[1] and re.fullmatch(r'\d{3,9}', leituras[0]):
+                pedidos.append(leituras[0])
+                fim_visivel = True
+    if not pedidos and not (fim_visivel and not linhas):
         pendencias.append('Nenhum pedido vinculado legível.')
-    total = _contador(imagem, total_esperado, len(pedidos), pendencias)
+    total = _contador(imagem, total_esperado, len(pedidos), pendencias, fim_visivel)
     return LeituraF8(tuple(pedidos), tuple(dict.fromkeys(pendencias)), not pendencias, total, _fornecedor(imagem))
 
 
@@ -222,7 +278,7 @@ def ler_compra(imagem, pedido, *, fornecedor_esperado=None):
         def campo_coluna(linha, x):
             proximas = [outro for _, outro in colunas if outro > x + 12]
             fim = min(proximas, default=1280)
-            return _campo(linha, max(0, x - 12), fim)
+            return _campo(linha, x, fim)
         candidatas = [l for l in _linhas(imagem, (0, 277, 1280, 330))
                       if campo_coluna(l, cod_x) == pedido]
         if len(candidatas) != 1:
@@ -230,15 +286,32 @@ def ler_compra(imagem, pedido, *, fornecedor_esperado=None):
         else:
             filial = campo_coluna(candidatas[0], filial_x)
             fornecedor = campo_coluna(candidatas[0], fornecedor_x)
-            if not re.fullmatch(r'07\s*(?:[-/|]\s*)?(?:FILIAL\s+SC)?', normalizar(filial)):
+            if not filial_sc(filial):
                 pendencias.append('Empresa do pedido não confirmada como filial 07.')
-            if not fornecedor_esperado or normalizar(fornecedor) != normalizar(fornecedor_esperado):
+            if not fornecedor_confere(fornecedor, fornecedor_esperado):
                 pendencias.append('Fornecedor do pedido não conferido com o faturamento.')
     obs = imagem.crop((385, 638, 1280, 723))
     rotulos = [_texto(obs, (0, 3, 115, 42)), _texto(obs, (0, 43, 115, 80))]
     if not all('OBSERVA' in normalizar(t) for t in rotulos):
         pendencias.append('Rótulos das duas observações não confirmados.')
-    observacoes = (_texto(obs, (115, 3, 890, 42)), _texto(obs, (115, 43, 890, 80)))
-    if not all(observacoes):
-        pendencias.append('Uma ou ambas as observações estão vazias ou ilegíveis.')
+    def ler_observacao(inicio, fim):
+        texto = _texto(obs, (115,inicio,890,fim))
+        normal = normalizar(texto)
+        if (isinstance(obs, Image.Image) and 'VENDIDO' in normal and re.search(r'\bSC\b',normal)
+                and not re.search(r'\bPOR\s+SC\b',normal)):
+            recorte = obs.crop((117,inicio+1,889,fim-1))
+            leituras=[]
+            for variante in (recorte,ImageOps.autocontrast(recorte.convert('L'))):
+                grande=ImageOps.expand(variante.resize((variante.width*2,variante.height*2)),12,'white')
+                leituras.append(' '.join(w['text'] for w in c.words(grande)))
+            if all(re.search(r'\bPOR\s+SC\b',normalizar(t)) for t in leituras):
+                return leituras[0]
+        return texto
+    observacoes = (ler_observacao(3,42), ler_observacao(43,80))
+    if not any(observacoes):
+        pendencias.append('Observações vazias ou ilegíveis.')
+    elif isinstance(obs, Image.Image):
+        for valor, inicio, fim in zip(observacoes, (3,43), (42,80)):
+            if not valor and obs.crop((121,inicio+4,885,fim-4)).convert('L').getextrema()[0] < 200:
+                pendencias.append('Observação aparentemente vazia contém texto ou marca ilegível.')
     return LeituraCompra(pedido, filial, fornecedor, observacoes, tuple(pendencias), not pendencias)

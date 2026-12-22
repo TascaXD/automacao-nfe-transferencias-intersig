@@ -7,12 +7,48 @@ from busca_automatica import buscar
 from detalhes import ItemF4, LeituraF4, LeituraF8, LeituraCompra
 from triagem import Movimento
 from varredura import RegistroGrade, ResultadoVarredura
+from triagem import selecionar
+from solicitacoes import consolidar
 
 
 class TestBusca(unittest.TestCase):
+    def test_cinco_compras_apenas_uma_para_matriz(self):
+        dia = date(2026,12,20)
+        def movimento(codigo, transacao='357', tipo='E'):
+            return Movimento(str(codigo),dia,'07',tipo,True,transacao,'9605', 'roxa' if tipo=='E' else 'verde')
+        grade = [movimento(i) for i in range(10,15)] + [movimento(15,'400'),
+                 movimento(16,'359','S'), movimento(17)]
+        marco, triagem = selecionar(grade, lambda m:(m.codigo,'Cotação e valor'),
+                           lambda m:(m.codigo,'986 1 SUSANA EXEMPLO' if m.codigo=='13' else 'LUCAS TESTE'))
+        registros = tuple(RegistroGrade(i,m,str(200+i),v,s,'123',str(300+i))
+                          for i,(m,v,s) in enumerate(triagem))
+        self.assertEqual(len(registros),5)
+        motor=Mock()
+        motor.executar.return_value=ResultadoVarredura(RegistroGrade(6,marco,'206'),registros,())
+        app=Mock(parar=False)
+        app.pedido.return_value=('Observações',object())
+        def compra(imagem,numero,**kwargs):
+            destino = 'MATRIZ' if numero=='303' else 'CORPORATIVO'
+            observacao = (f'PEDIDO ORD-123-{numero} ENVIAR {destino}, REPOSIÇÃO','')
+            if numero in ('300','301'):
+                observacao = ('PEDIDO CLIENTE POR SC MESMO','OUTRA INDICAÇÃO')
+            return LeituraCompra(numero,'07','123 / EMPRESA DE TESTE',
+                       observacao,(),True)
+        with patch('varredura.Varredura',return_value=motor), \
+             patch('detalhes.ler_f8',return_value=LeituraF8((),(),True,0,'123')), \
+             patch('detalhes.ler_f4',return_value=LeituraF4((ItemF4('203','1','00042',Decimal('50')),),(),True,1,'123')), \
+             patch('detalhes.ler_compra',side_effect=compra):
+            resultado=buscar(app,'01/12/2026','21/12/2026')
+        self.assertEqual(resultado.relatorio.count('| CORPORATIVO |'),2)
+        self.assertEqual(resultado.relatorio.count('| SC |'),2)
+        self.assertEqual(len(resultado.compras),1)
+        self.assertEqual(resultado.compras[0].referencia,'13/1')
+        self.assertEqual(consolidar(resultado.compras,[])[0].total,Decimal('50'))
+        self.assertNotIn('Resultado parcial',resultado.resumo)
+
     def test_leitura_em_ordem_e_quantidade_integral(self):
         dia = date(2026, 12, 20)
-        registro = RegistroGrade(0, Movimento('101',dia,'07','E',True,cor='roxa'),
+        registro = RegistroGrade(0, Movimento('101',dia,'07','E',True,'357',cor='roxa'),
                                  '202','SUSANA','CONSULTAR F8','Fornecedor A')
         marco = RegistroGrade(1, Movimento('102',dia,'07','S',True,'359','9605','verde'),'203')
         motor = Mock()
@@ -37,7 +73,7 @@ class TestBusca(unittest.TestCase):
         self.assertNotIn('Resultado parcial',resultado.resumo)
 
     def test_sem_marco_nao_abre_detalhes(self):
-        registro = RegistroGrade(0, Movimento('101',date(2026,12,20),'07','E',True,cor='roxa'),
+        registro = RegistroGrade(0, Movimento('101',date(2026,12,20),'07','E',True,'357',cor='roxa'),
                                  '202','SUSANA','CONSULTAR F8')
         motor = Mock()
         motor.executar.return_value = ResultadoVarredura(None,(registro,),('Marco ausente',))
@@ -51,7 +87,7 @@ class TestBusca(unittest.TestCase):
 
     def test_sku_legivel_com_quantidade_ilegivel_fica_para_revisao(self):
         dia=date(2026,12,20)
-        r=RegistroGrade(0,Movimento('101',dia,'07','E',True,cor='roxa'),'202','SUSANA','CONSULTAR F8')
+        r=RegistroGrade(0,Movimento('101',dia,'07','E',True,'357',cor='roxa'),'202','SUSANA','CONSULTAR F8')
         marco=RegistroGrade(1,Movimento('102',dia,'07','S',True,'359','9605','verde'),'203')
         motor=Mock()
         motor.executar.return_value=ResultadoVarredura(marco,(r,),())

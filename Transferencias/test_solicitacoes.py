@@ -83,6 +83,8 @@ class TestSolicitacoes(unittest.TestCase):
         previa = next(i for i in widgets if isinstance(i, ttk.Treeview) and 'total' in i['columns'])
         self.assertEqual(tuple(map(str, previa.item('00123', 'values'))),
                          ('00123', '10', '2', '12'))
+        next(i for i in widgets if isinstance(i, ttk.Button) and i['text'] == 'Copiar SKU e quantidade').invoke()
+        self.assertEqual(janela.clipboard_get(), '00123\t12')
         confirmadas.clear()
         next(i for i in widgets if isinstance(i, ttk.Button) and i['text'] == 'Atualizar prévia').invoke()
         self.assertEqual(tuple(map(str, previa.item('00123', 'values'))),

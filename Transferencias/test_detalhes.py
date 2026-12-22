@@ -100,7 +100,7 @@ class TesteDetalhes(unittest.TestCase):
         self.assertEqual(leitura.observacoes, ('Enviar à Matriz','Conferência'))
         self.assertFalse(ler_compra(Imagem(), '001234', fornecedor_esperado='Outros').completo)
         self.dados[obs,(115,43,890,80)] = []
-        self.assertFalse(ler_compra(Imagem(), '001234', fornecedor_esperado='Exemplo Ltda').completo)
+        self.assertTrue(ler_compra(Imagem(), '001234', fornecedor_esperado='Exemplo Ltda').completo)
 
 
 if __name__ == '__main__':

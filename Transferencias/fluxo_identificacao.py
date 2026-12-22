@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import re
 
 from solicitacoes import CompraConfirmada, quantidade, validar_sku
-from triagem import normalizar
+from triagem import normalizar, compra_sc
 
 
 @dataclass(frozen=True)
@@ -60,19 +60,33 @@ class ResultadoFluxo:
         return not self.interrompido and not any(e.pendencias for e in self.entradas)
 
 
-def destino_matriz(observacoes):
+def destino_compra(observacoes):
     """Aceita somente uma instrução inequívoca; outros textos exigem revisão.
 
     As duas observações já devem ter sido confirmadas como completas na origem.
     A lista restrita evita deduzir destino de menções, negativas ou tarefas mistas.
     """
     if len(observacoes) != 2 or any(not isinstance(obs, str) for obs in observacoes):
-        return False
+        return None
     afirmacao = re.compile(
-        r'(?:MATRIZ|(?:DESTINO\s*:\s*|PARA\s+(?:A\s+)?|'
-        r'(?:ENVIAR|MANDAR|TRANSFERIR|SEGUIR)\s+(?:PARA\s+)?(?:A\s+)?)MATRIZ)[.!]?', re.I)
+        r'(?:PEDIDO\s+[A-Z0-9-]+\s+)?(?:DESTINO\s*:\s*|PARA\s+(?:A\s+)?|'
+        r'(?:ENVIAR|MANDAR|TRANSFERIR|SEGUIR)\s+(?:PARA\s+)?(?:A\s+)?)?'
+        r'(MATRIZ|CORPORATIVO)(?:\s*,\s*REPOSICAO)?[.!]?', re.I)
     textos = [normalizar(obs) for obs in observacoes if obs.strip()]
-    return bool(textos) and all(afirmacao.fullmatch(texto) for texto in textos)
+    conjunto = ' '.join(textos)
+    if not re.search(r'\b(?:MATRIZ|CORPORATIVO)\b', conjunto):
+        if (re.search(r'\b(?:POR|PARA)\s+SC\s+MESMO\b|\bSC\s+MESMO\b', conjunto)
+                or re.search(r'\bVENDIDO\b[^,]*\bPOR\s+SC\b', conjunto)):
+            if not re.search(r'\bNAO\s+(?:VENDIDO|(?:E\s+)?SC\s+MESMO|ENVIAR\s+(?:PARA\s+)?SC)\b', conjunto):
+                return 'SC'
+    destinos = [afirmacao.fullmatch(texto) for texto in textos]
+    if destinos and all(destinos) and len({d[1] for d in destinos}) == 1:
+        return destinos[0][1]
+    return None
+
+
+def destino_matriz(observacoes):
+    return destino_compra(observacoes) == 'MATRIZ'
 
 
 def identificar(triagem, ler_f8, ler_compra, ler_f4, *, interrompido=lambda: False):
@@ -114,6 +128,8 @@ def _entrada(m, vendedor, status, ler_f8, ler_compra, ler_f4, interrompido):
 
     if (m.filial, m.tipo, m.cor, m.valido) != ('07', 'E', 'roxa', True):
         return revisar('Movimento não confirmado como entrada roxa de SC.')
+    if not compra_sc(m.transacao):
+        return revisar('Transação de compra não confirmada.')
     if status == 'OUTRO RESPONSÁVEL':
         return resultado(status)
     if status != 'CONSULTAR F8':
@@ -147,8 +163,15 @@ def _entrada(m, vendedor, status, ler_f8, ler_compra, ler_f4, interrompido):
             observacoes.append(compra)
             if (not compra.completo or compra.filial != '07' or compra.fornecedor_confere is not True):
                 pendencias.append(f'{etapa}: filial, fornecedor ou leitura incompleta.')
-            elif not destino_matriz(compra.observacoes):
+            elif destino_compra(compra.observacoes) is None:
                 pendencias.append(f'{etapa}: destino Matriz não confirmado pelas duas observações.')
+
+        if not pendencias:
+            destinos = {destino_compra(c.observacoes) for c in observacoes}
+            if destinos in ({'CORPORATIVO'}, {'SC'}):
+                return resultado(next(iter(destinos)))
+            if destinos != {'MATRIZ'}:
+                pendencias.append('Pedidos com destinos diferentes; conferir os itens.')
 
         # Mantém o F4 visível mesmo se o destino não estiver comprovado, mas
         # não calcula disponibilidade em caso de vínculo de compra ambíguo.

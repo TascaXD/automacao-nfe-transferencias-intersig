@@ -36,20 +36,25 @@ def faturamento_detalhe(a):
     for caixa in ((0,100,570,153),(0,105,820,160)):
         texto=normalizar(ler(a,caixa))
         cabecalho_reconhecido |= 'FILIAL SC' in texto and 'FATURAMENTO' in texto
-        fat=re.search(r'FATURAMENTO\s*:\s*F[- ]?(\d+)',texto)
+        fat=re.search(r'FATURAMENTO\s*:\s*F[- ]?(\d{9})(?!\d)',texto)
         if fat and 'FILIAL SC' in texto:
             candidatos.add(numero_faturamento(fat[1]))
     if cabecalho_reconhecido and isinstance(a,Image.Image):
         # No layout real, a leitura da linha inteira troca zeros por letras.
         # O campo ampliado permite confirmar o número sem substituir caracteres.
-        recorte=a.crop((270,110,356,143))
         votos=Counter()
-        for im in (recorte,ImageOps.autocontrast(recorte.convert('L')),
-                   ImageOps.autocontrast(recorte.getchannel('B'))):
-            im=ImageOps.expand(im.resize((im.width*3,im.height*3)),12,'white')
-            texto=ler(im).strip()
-            if re.fullmatch(r'F-?\d{9}',texto,re.I):
-                votos[numero_faturamento(texto)]+=1
+        for caixa, escala in (((270,110,356,143),3),((276,115,354,139),4)):
+            recorte=a.crop(caixa)
+            for im in (recorte,ImageOps.autocontrast(recorte.convert('L')),
+                       ImageOps.autocontrast(recorte.getchannel('R'))):
+                im=ImageOps.expand(im.resize((im.width*escala,im.height*escala)),12,'white')
+                texto=ler(im).strip()
+                # O rótulo FATURAMENTO e a filial já foram confirmados.
+                # A fonte pode trocar o prefixo F pelo desenho da borda;
+                # o número em si precisa ter os nove dígitos coincidentes.
+                m=re.fullmatch(r'(?:[FE*][- ]?)?(\d{9})',texto,re.I)
+                if m:
+                    votos[numero_faturamento(m[1])]+=1
         if len(votos)==1 and next(iter(votos.values()))>=2:
             numero=next(iter(votos))
             if not candidatos or candidatos=={numero}:
@@ -236,6 +241,7 @@ class Remoto:
         exigir(datetime.strptime(inicio, '%d/%m/%Y') <= datetime.strptime(fim, '%d/%m/%Y'),
                'Período invertido.')
         self.abrir()
+        self.ativar()
         a = self.tela()
         for _ in range(5):
             if ('pesquisa' in ler(a,(380,110,610,157)).lower()
@@ -322,7 +328,7 @@ class Remoto:
     def compras(self):
         self.abrir(True)
         a = self.tela()
-        exigir('Pedidos' in ler(a,(0,60,400,114)) and 'Fornecedor' in ler(a,(0,110,550,310)),
+        exigir('PEDIDOS' in normalizar(ler(a,(0,60,400,114))) and 'FORNECEDOR' in normalizar(ler(a,(0,110,550,310))),
                'Lista de compras não confirmada.')
         if a.getpixel((25,100))[0] >= 130:
             self.clicar(60,100)

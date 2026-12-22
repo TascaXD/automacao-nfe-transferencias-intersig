@@ -2,13 +2,13 @@
 - Nova entrada: `Identificar Transferencias.cmd`; mantém o piloto XML anterior.
 - Lista manual SQLite fora do Git, CRUD, data, SKU com zeros, consolidação por SKU e referências.
 - Compra conferida na sessão tem referência única e quantidade integral recebida; sem baixa automática.
-- Triagem exige verde/saída 359/9605 com cotação e roxa/entrada para F7; ignora branca.
+- Triagem exige verde/saída 359/9605 com cotação e roxa/transação 357 (Compra de mercadoria tributada) para F7; ignora branca. F7 identifica Lucas/Susana e sobe os movimentos conhecidos.
 - Botão Buscar transferências integra varredura, leitores F4/F8/Compra, domínio e revisão de itens.
-- Consulta real encontrou marco e entradas; nova varredura não foi estável. Confirmação visual da célula ativa e limite fixo impedem avanço incerto.
-- F2 usa código interno; F4/F7/F8 usam número da coluna Faturamento. Campo isolado ampliado confirmou vínculo real F7/F8/F4 em uma entrada; F8 sem pedido e F4 com SKU candidato.
-- Retomar testes de navegação/F7, confirmar cadastro Lucas/Susana, vínculo de Compra e cobertura F4; falhas de OCR e diálogos continuam pendentes.
+- Caso real informado pelo usuário: varredura encontrou o marco certo e as cinco compras elegíveis, descartou dois vendedores diferentes e confirmou somente um SKU/quantidade para Matriz. Quatro observações SC relidas e classificadas separadamente; resultado integrado anterior ainda marcou quatro revisões.
+- F2 usa código interno; F4/F7/F8 usam número da coluna Faturamento. Leitura isolada confirmou F8, F4, pedido e destino real; cobertura exige sequência, contador ou fim visivelmente vazio.
+- Versão de teste no `Identificar Transferencias.cmd`; copiar SKU/quantidade na lista consolidada. Retomar homologação integrada da última classificação de SC e eventuais divergências de fornecedor/OCR; criação, custo e gravação do orçamento são a próxima etapa.
 - Regra confirmada pelo usuário: somente compras acima do marco da última transferência, pela quantidade integral; removida a reconciliação de transferências parciais. Nova busca substitui compras da anterior.
-- Testes locais: 49 aprovados com `python -B -m unittest discover -s Transferencias -p "test_*.py"`; não houve gravação no ERP.
+- Testes locais: 51 aprovados com `python -B -m unittest discover -s Transferencias -p "test_*.py"`; não houve gravação no ERP.
 - Segundo plano (Vendas real): `PrintWindow` funcionou encoberto. Cliques e menus oscilaram e às vezes ativaram o RemoteApp; setas e roda não avançaram com foco externo, inclusive `SendMessageTimeout` e envio ao `IHWindowClass`.
 - UI Automation não expôs descendentes da janela RAIL; a conexão existente não expôs COM `OBJID_NATIVEOM`. O ActiveX RDP 10 independente inicializou `IMsRdpClientNonScriptable` (SendKeys) localmente sem conectar; avaliar login autorizado em cliente próprio para testar controle sem foco.
 - Piloto `cliente_rdp/` compila e configura o perfil local Vendas sem conexão; guardas de instância única e cliente convencional validados. Gateway recusou após a senha (50331656, estendido 0), inclusive após reproduzir parâmetros explícitos de credenciais. Piloto fechado e Vendas convencional reaberto com uma janela visível; teste real da seta bloqueado pelo login, sem gravações. Detalhes em `cliente_rdp/PLAN.md`.

@@ -147,6 +147,16 @@ def abrir(parent=None, compras=(), banco=None, aviso=None):
                             f'Compras conferidas:\n{compras_texto}\n\nSolicitações manuais:\n{pedidos_texto}',
                             parent=root)
 
+    def copiar_lista():
+        atualizar()
+        if not consolidados:
+            return
+        texto = '\n'.join(f'{linha.sku}\t{formatar(linha.total)}' for linha in consolidados.values())
+        root.clipboard_clear()
+        root.clipboard_append(texto)
+        estado.set(f'{len(consolidados)} SKU(s) copiado(s), com as quantidades consolidadas.'
+                   + (f' {aviso()}' if aviso and aviso() else ''))
+
     botoes = ttk.Frame(formulario)
     botoes.grid(row=2, column=0, columnspan=3, sticky='w', pady=4)
     salvar = ttk.Button(botoes, text='Adicionar', command=gravar)
@@ -155,6 +165,7 @@ def abrir(parent=None, compras=(), banco=None, aviso=None):
     remover = ttk.Button(botoes, text='Excluir selecionada', command=excluir, state='disabled')
     remover.pack(side='left', padx=4)
     ttk.Button(botoes, text='Atualizar prévia', command=atualizar).pack(side='left', padx=4)
+    ttk.Button(botoes, text='Copiar SKU e quantidade', command=copiar_lista).pack(side='left', padx=4)
     lista.bind('<<TreeviewSelect>>', selecionar)
     previa.bind('<Double-1>', detalhes)
     atualizar()

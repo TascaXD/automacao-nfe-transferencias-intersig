@@ -2,11 +2,9 @@
 from dataclasses import dataclass
 from collections import defaultdict
 from decimal import Decimal
-import re
 
 from fluxo_identificacao import identificar, Vinculos, PedidoCompra, ItensEntrada, ItemRecebido
 from solicitacoes import quantidade, formatar, validar_sku
-from triagem import normalizar
 
 
 @dataclass(frozen=True)
@@ -29,7 +27,9 @@ class Candidato:
 def apresentar(resultado, varredura, registros, detalhes_pendentes):
     linhas = ['IDENTIFICAÇÃO SC → MATRIZ']
     if varredura.marco is not None:
-        linhas.append(f'Marco: código {varredura.marco.movimento.codigo} | Faturamento {varredura.marco.faturamento or "a conferir"}')
+        linhas.append(f'Marco: NF {varredura.marco.faturamento or "a conferir"} | Código {varredura.marco.movimento.codigo}')
+        if varredura.marco.observacao_marco:
+            linhas.append('Observação F2 do marco: ' + varredura.marco.observacao_marco)
     else:
         linhas.append('Marco de cotação não confirmado.')
     for pendencia in varredura.pendencias:
@@ -42,7 +42,7 @@ def apresentar(resultado, varredura, registros, detalhes_pendentes):
     candidatos = []
     for entrada in resultado.entradas:
         registro = registros[entrada.codigo]
-        linhas.append(f'\nFaturamento {registro.faturamento} | Código {entrada.codigo} | {entrada.status} | Vendedor: {entrada.vendedor or "não confirmado"}')
+        linhas.append(f'\nNF {registro.faturamento} | Código {entrada.codigo} | {entrada.status} | Vendedor: {entrada.vendedor or "não confirmado"}')
         if entrada.pedidos:
             linhas.append('Pedidos em F8: ' + ', '.join(entrada.pedidos))
         for compra in entrada.observacoes:
@@ -121,6 +121,17 @@ def buscar(app, inicio, fim, *, progresso=lambda _: None, interrompido=lambda: F
         l = f8.get(m.codigo)
         if l is None:
             return None
+        direto = registros[m.codigo].pedido_f2
+        if direto and l.completo and not l.pedidos:
+            return Vinculos(m.codigo, (direto,), True)
+        if direto and not l.pedidos and l.total==1 and all(p in (
+                'Nenhum pedido vinculado legível.',
+                'Itens ou pedidos ausentes, duplicados ou ocultos por rolagem.') for p in l.pendencias):
+            pendencias[m.codigo]=[p for p in pendencias[m.codigo] if not p.startswith('F8:')]
+            return Vinculos(m.codigo, (direto,), True)
+        if direto and l.pedidos and direto not in l.pedidos:
+            pendencias[m.codigo].append('Pedido no F2 diverge dos vínculos em F8.')
+            return Vinculos(m.codigo, l.pedidos, False)
         apenas_cobertura = all(p in ('Não foi possível comprovar o total ou o fim da grade.',
                                        'Itens ou pedidos ausentes, duplicados ou ocultos por rolagem.')
                                 for p in l.pendencias)
@@ -140,20 +151,32 @@ def buscar(app, inicio, fim, *, progresso=lambda _: None, interrompido=lambda: F
         fontes = [getattr(registros[m.codigo], 'fornecedor', None),
                   getattr(f4.get(m.codigo), 'fornecedor', None),
                   getattr(f8.get(m.codigo), 'fornecedor', None)]
-        fornecedores = {normalizar(s): s for s in fontes if s}
-        fornecedor = next(iter(fornecedores.values())) if len(fornecedores) == 1 else None
-        if not compras_abertas:
-            app.compras()
-            compras_abertas = True
-        _, recorte = app.pedido(numero)
+        fornecedores = [s for s in fontes if s]
+        # Duas abas com o faturamento confirmado podem corroborar o código
+        # quando o OCR da célula estreita do F2 diverge.
+        fornecedor = fontes[1] if detalhes.fornecedor_confere(fontes[1], fontes[2]) else None
+        if not fornecedor and fornecedores and all(detalhes.fornecedor_confere(fornecedores[0], s) for s in fornecedores):
+            fornecedor = fornecedores[0]
+        try:
+            if not compras_abertas:
+                app.compras()
+                compras_abertas = True
+            _, recorte = app.pedido(numero)
+        except ValueError as erro:
+            pendencias[m.codigo].append(f'Compra: {erro}')
+            compras_abertas=False
+            return None
         if recorte is None:
             pendencias[m.codigo].append('Compra: resultado único não confirmado.')
             return None
         l = detalhes.ler_compra(app.tela(), numero, fornecedor_esperado=fornecedor)
         pendencias[m.codigo].extend(f'Compra: {p}' for p in l.pendencias)
-        filial = '07' if re.fullmatch(r'07\s*(?:[-/|]\s*)?(?:FILIAL\s+SC)?', normalizar(l.filial)) else ''
-        confere = bool(fornecedor and normalizar(l.fornecedor) == normalizar(fornecedor))
+        filial = '07' if detalhes.filial_sc(l.filial) else ''
+        confere = detalhes.fornecedor_confere(l.fornecedor, fornecedor)
         return PedidoCompra(l.pedido, filial, confere, l.observacoes, l.completo)
 
     resultado = identificar(triagem, vinculos, compra, itens, interrompido=parado)
+    for entrada in resultado.entradas:
+        if entrada.status in ('CORPORATIVO','SC'):
+            pendencias[entrada.codigo]=[p for p in pendencias[entrada.codigo] if not p.startswith('F4:')]
     return apresentar(resultado, varredura, registros, pendencias)
