@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from PIL import Image
-from remoto import Remoto, cor_indicativa
+from remoto import Remoto, cor_indicativa, faturamento_detalhe
 
 
 class TesteGrade(unittest.TestCase):
@@ -32,6 +32,22 @@ class TesteGrade(unittest.TestCase):
             self.assertEqual(self.ler(), (104,634,1074,699))
         self.campos[13,129,141,153] = '(07 | FILIAL SC'
         self.assertEqual(self.ler(), (104,634,1074,699))
+
+    def test_limite_dinamico_mas_constante(self):
+        self.campos[0,549,250,583] = 'Limite de Registros: 500'
+        self.assertEqual(self.ler(), (104,634,1074,699))
+        self.campos[0,549,250,583] = 'Limite de Registros: 240'
+        with self.assertRaisesRegex(ValueError,'Limite da grade alterado'):
+            self.ler()
+
+    def test_faturamento_por_celula_isolada_sem_inventar_digitos(self):
+        imagem=Image.new('RGB',(1301,769),'white')
+        with patch('remoto.ler',side_effect=['FILIAL SC Faturamento:','FILIAL SC Faturamento: OI',
+                                               'F000000123','F-000000123','F-OO0000123']):
+            self.assertEqual(faturamento_detalhe(imagem),'123')
+        with patch('remoto.ler',side_effect=['FILIAL SC Faturamento: F000000124','FILIAL SC Faturamento:',
+                                               'F000000123','F-000000123','F-OO0000123']):
+            self.assertIsNone(faturamento_detalhe(imagem))
 
     def test_interrupcao(self):
         for box, novo in [((996,177,1097,198),'ENTRADAS'),

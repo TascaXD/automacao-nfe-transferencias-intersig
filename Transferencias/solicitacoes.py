@@ -79,10 +79,9 @@ def consolidar(compras, solicitacoes):
         recebido = quantidade(compra.recebido)
         transferido = quantidade(compra.transferido, permitir_zero=True)
         referencia = compra.referencia.strip()
-        chave = (sku, referencia)
-        if not referencia or chave in vistos or transferido > recebido:
+        if not referencia or referencia in vistos or transferido > recebido:
             raise ValueError('Compra duplicada, sem referência ou com transferência superior à entrada.')
-        vistos.add(chave)
+        vistos.add(referencia)
         linha = valores[sku]
         linha[0] += recebido
         linha[1] += transferido

@@ -6,7 +6,7 @@ from tkinter import messagebox, ttk
 from solicitacoes import Solicitacoes, consolidar, formatar
 
 
-def abrir(parent=None, compras=(), banco=None):
+def abrir(parent=None, compras=(), banco=None, aviso=None):
     """Abre a lista; compras pode ser uma sequência ou função que devolve compras confirmadas."""
     root = tk.Toplevel(parent) if parent is not None else tk.Tk()
     root.title('Transferências SC → Matriz | Solicitações manuais')
@@ -89,7 +89,8 @@ def abrir(parent=None, compras=(), banco=None):
             estado.set(f'{len(pedidos)} solicitação(ões) pendente(s). '
                        + ('Prévia contém compras confirmadas.' if confirmadas else
                           'Nenhuma compra confirmada disponível nesta consulta. Prévia apenas manual.')
-                       + ' Clique duas vezes em um SKU para consultar a origem.')
+                       + ' Clique duas vezes em um SKU para consultar a origem.'
+                       + (f' {aviso()}' if aviso and aviso() else ''))
         except (sqlite3.Error, OSError, ValueError) as erro:
             previa.delete(*previa.get_children())
             consolidados.clear()

@@ -4,11 +4,13 @@
 
 Abra **Identificar Transferencias.cmd**. Com o Vendas remoto na filial SC em janela restaurada de 1301 × 769, consulte a grade pelo período. O painel mostra apenas a página visível, com cores indicativas e imagem; role no Vendas e use **Ler página visível** novamente. Para F2, informe o código interno do movimento. Para F4, F7 ou F8, informe o número da coluna Faturamento da grade, abra a aba correspondente no Vendas e leia a amostra. Observe os campos completos e eventuais rolagens.
 
+**Buscar transferências** percorre a grade a partir do início e procura a saída válida 359 para a Matriz com cotação. Entradas roxas anteriores ao marco na ordem da tela são candidatas para F7. A consulta interrompe diante de uma identificação não comprovada. Em **Vendedores**, informe somente nomes completos já conferidos como Lucas SC ou Susana. Para as entradas elegíveis, o app tenta ler F8, F4 e pedidos de compra. O relatório mostra as evidências, itens recebidos e pendências por referência. **Revisar itens identificados** permite preencher o formulário a partir desses itens, exigindo a confirmação do destino e da quantidade já transferida antes de entrar na lista consolidada. Não há baixa automática de solicitações.
+
 Depois de conferir os pedidos vinculados, destino, SKU interno, quantidade recebida e transferências anteriores no ERP, registre cada item com referência única de nota/item. A lista dessas compras fica em memória durante a sessão. A prévia não comprova que todas as entradas foram analisadas.
 
 Abra **Solicitações manuais e lista consolidada** para anotar SKU, quantidade e observação. A data é registrada automaticamente. Os registros podem ser editados ou excluídos e persistem localmente entre sessões em `%LOCALAPPDATA%\Syma\Transferencias\solicitacoes.sqlite3`. A prévia soma o saldo das compras conferidas às solicitações, preservando os zeros iniciais do SKU e permitindo revisar referências. Nenhuma solicitação é baixada automaticamente nesta etapa.
 
-A varredura automática integral das linhas, Compra e quantidades F4 ainda requer calibração e homologação. Testes no Vendas remoto real confirmaram filtros, amostra de cores e leitura das quatro abas em amostra, com bloqueio de referência incorreta nas abas de detalhes. A identificação de todas as compras pendentes ainda depende da conferência manual.
+A varredura automática e os leitores de F4/F8/Compra exigem evidências de identidade, fornecedor, contagem de registros, destino e reconciliação das transferências anteriores. A prévia de quantidades recebidas não representa saldo a transferir. Testes reais localizaram o marco e confirmaram o vínculo das abas em uma entrada, mas a consulta integral ainda apresenta bloqueios intermitentes de OCR e estado da sessão. Vínculos de pedidos, cobertura de produtos e saldos requerem homologação. A identificação de todas as compras pendentes continua sujeita à conferência do operador.
 
 ## Piloto SC → Matriz
 

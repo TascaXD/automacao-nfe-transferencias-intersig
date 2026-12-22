@@ -2,6 +2,7 @@
 import re
 import time
 from collections import Counter
+from PIL import Image, ImageOps
 from datetime import datetime
 from triagem import selecionar, normalizar
 import captura as c
@@ -27,6 +28,36 @@ def numero_faturamento(texto):
     if not m:
         return None
     return m[1].lstrip('0') or '0'
+
+
+def faturamento_detalhe(a):
+    candidatos=set()
+    cabecalho_reconhecido=False
+    for caixa in ((0,100,570,153),(0,105,820,160)):
+        texto=normalizar(ler(a,caixa))
+        cabecalho_reconhecido |= 'FILIAL SC' in texto and 'FATURAMENTO' in texto
+        fat=re.search(r'FATURAMENTO\s*:\s*F[- ]?(\d+)',texto)
+        if fat and 'FILIAL SC' in texto:
+            candidatos.add(numero_faturamento(fat[1]))
+    if cabecalho_reconhecido and isinstance(a,Image.Image):
+        # No layout real, a leitura da linha inteira troca zeros por letras.
+        # O campo ampliado permite confirmar o número sem substituir caracteres.
+        recorte=a.crop((270,110,356,143))
+        votos=Counter()
+        for im in (recorte,ImageOps.autocontrast(recorte.convert('L')),
+                   ImageOps.autocontrast(recorte.getchannel('B'))):
+            im=ImageOps.expand(im.resize((im.width*3,im.height*3)),12,'white')
+            texto=ler(im).strip()
+            if re.fullmatch(r'F-?\d{9}',texto,re.I):
+                votos[numero_faturamento(texto)]+=1
+        if len(votos)==1 and next(iter(votos.values()))>=2:
+            numero=next(iter(votos))
+            if not candidatos or candidatos=={numero}:
+                return numero
+            return None
+        if votos and (len(votos)>1 or set(votos)!=candidatos):
+            return None
+    return next(iter(candidatos)) if len(candidatos)==1 else None
 
 
 def cor_indicativa(imagem, linha):
@@ -71,11 +102,30 @@ class Remoto:
     def outras(self):
         return [w for w in c.enum(0) if w != self.h and c.pid(w) == self.pid and c.u.IsWindowVisible(w)]
 
+    @staticmethod
+    def dica_limite(w):
+        classe, titulo = c.info(w)
+        r = c.rect(w)
+        # Dica passiva observada na grade. Não tratar diálogos e menus como dica.
+        return (classe == 'RAIL_WINDOW' and r.right-r.left <= 260 and r.bottom-r.top <= 100
+                and bool(re.fullmatch(r'Pressione \[ENTER\] para atualizar a tela\s+'
+                                      r'\(Deixar 0 \(zero\) para ilimitado\)(?: \([^)]*\))?',titulo)))
+
     def verificar(self, w):
         exigir(not self.parar, 'Consulta interrompida.')
+        outras=self.outras()
+        if w==self.h and outras and all(self.dica_limite(j) for j in outras):
+            # Aguarde a dica transitória desaparecer; não envie teclas enquanto
+            # uma janela secundária estiver visível.
+            for _ in range(10):
+                time.sleep(.3)
+                exigir(not self.parar,'Consulta interrompida.')
+                outras=self.outras()
+                if not outras or not all(self.dica_limite(j) for j in outras):
+                    break
         exigir(c.u.IsWindowVisible(self.h) and not c.u.IsIconic(self.h)
                and c.pid(self.h) == self.pid and c.info(self.h)[1].startswith('INTERSIG Vendas')
-               and self.outras() == ([] if w == self.h else [w]), 'Sessão mudou ou há diálogo aberto.')
+               and outras == ([] if w == self.h else [w]), 'Sessão mudou ou há diálogo aberto.')
         r = c.rect(self.h)
         exigir((r.right-r.left, r.bottom-r.top) == (1301,769), 'Use o tamanho homologado de 1301 × 769 do Vendas remoto.')
 
@@ -93,15 +143,36 @@ class Remoto:
 
     def tecla(self, k):
         self.verificar(self.h)
-        exigir(k in [8,9,13,38,40] or 48 <= k <= 57, 'Tecla indisponível.')
+        exigir(k in [8,9,13,36,38,40] or 48 <= k <= 57, 'Tecla indisponível.')
         codigo = c.u.MapVirtualKeyW(k,0)*65536+1
         for m,v in [(256,codigo),(257,codigo|0xc0000000)]:
             exigir(c.u.PostMessageW(self.h,m,k,v), 'Falha na consulta.')
             time.sleep(.055)
 
+    def ativar(self):
+        self.verificar(self.h)
+        if c.u.GetForegroundWindow() != self.h:
+            # Menus do RemoteApp não abrem por mensagem quando outra janela
+            # está em primeiro plano; a consulta acionada pelo operador ativa o Vendas.
+            c.u.ShowWindowAsync(self.h,9)
+            c.u.SetForegroundWindow(self.h)
+            for _ in range(5):
+                if c.u.GetForegroundWindow() == self.h:
+                    break
+                time.sleep(.2)
+            exigir(c.u.GetForegroundWindow() == self.h,
+                   'Coloque o Vendas remoto em primeiro plano para abrir a consulta.')
+
     def escolher(self,x,y,opcao):
+        self.ativar()
         self.clicar(x,y)
-        w = unico(self.outras())
+        janelas = self.outras()
+        for _ in range(5):
+            if janelas:
+                break
+            time.sleep(.2)
+            janelas = self.outras()
+        w = unico(janelas)
         a = c.capture(w)
         exigir(a.width < 480 and a.height < 500, 'Menu inesperado.')
         linha = unico(l for l in c.positioned_lines(c.words(a))
@@ -136,14 +207,20 @@ class Remoto:
         return ler(a,(996,177,1097,198)) in ('TODOS', '(TODOS)')
 
     def conferir_grade(self,a,inicio,fim):
+        campo_limite=ler(a,(0,549,250,583))
+        limite=re.search(r'Limite de Registros\s*:?\s*(\d+)\b',campo_limite,re.I)
         exigir('Gerenciador de faturamentos' in ler(a,(0,0,820,32))
                and re.fullmatch(r'\(?07\s*[/|]\s*FILIAL SC\)?', ler(a,(13,129,141,153)))
                and self.todos(a)
                and ler(a,(145,130,235,155)) == inicio
                and ler(a,(280,130,370,155)) == fim
-               and '240' in ler(a,(0,549,250,583)), 'Tela, período, limite ou filtros alterados.')
+               and limite, 'Tela, período, limite ou filtros alterados.')
+        limite=int(limite[1])
+        exigir(limite>0 and getattr(self,'limite_grade',limite)==limite,
+               'Limite da grade alterado ou ilimitado.')
         total = re.search(r'Qtde:\s*(\d+)\s*-',ler(a,(360,548,1200,581)))
-        exigir(total and 0 < int(total[1]) < 240, 'Total ausente ou limite atingido.')
+        exigir(total and 0 < int(total[1]) < limite, 'Total ausente ou limite atingido.')
+        self.limite_grade=limite
         return int(total[1])
 
     def recorte_f2(self,inicio,fim,total,codigo):
@@ -160,6 +237,13 @@ class Remoto:
                'Período invertido.')
         self.abrir()
         a = self.tela()
+        for _ in range(5):
+            if ('pesquisa' in ler(a,(380,110,610,157)).lower()
+                    or 'entrada' in ler(a,(135,108,400,155)).lower()
+                    or 'F2' in ler(a,(0,697,105,729))):
+                break
+            time.sleep(.3)
+            a = self.tela()
         if 'pesquisa' not in ler(a,(380,110,610,157)).lower() and 'entrada' not in ler(a,(135,108,400,155)).lower():
             exigir('F2' in ler(a,(0,697,105,729)), 'Aba Consulta não localizada.')
             self.clicar(45,714)
@@ -219,10 +303,8 @@ class Remoto:
             exigir(esperado, 'Informe o número da coluna Faturamento da grade.')
             a = self.tela()
             titulo = normalizar(ler(a,(0,0,820,32)))
-            cab = normalizar(ler(a,(0,100,570,153)))
-            fat = re.search(r'FATURAMENTO:\s*F[- ]?(\d+)',cab)
             exigir('GERENCIADOR DE FATURAMENTOS' in titulo and 'FILIAL SC' in titulo
-                   and 'FILIAL SC' in cab and fat and numero_faturamento(fat[1]) == esperado,
+                   and faturamento_detalhe(a) == esperado,
                    'Faturamento ou filial do detalhe não confirmado.')
             colunas = normalizar(ler(a,(0,210,1260,245)))
             exigidas = {'F4': ('ITEM','CODIGO','DESCRICAO',r'[QO]UANTIDADE'),

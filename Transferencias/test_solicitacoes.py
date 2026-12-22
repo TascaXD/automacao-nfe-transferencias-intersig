@@ -49,7 +49,8 @@ class TestSolicitacoes(unittest.TestCase):
             self.banco.add('1O23', '1')
         self.assertEqual(self.banco.list(), [])
         compra = CompraConfirmada('123', 5, 1, 'item')
-        for compras in ([compra, compra], [CompraConfirmada('123', 5, 6, 'item')]):
+        for compras in ([compra, compra], [compra, CompraConfirmada('456', 5, 1, 'item')],
+                        [CompraConfirmada('123', 5, 6, 'item')]):
             with self.assertRaises(ValueError):
                 consolidar(compras, [])
         self.banco.add('123', '1')

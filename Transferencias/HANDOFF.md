@@ -3,9 +3,9 @@
 - Lista manual SQLite fora do Git, CRUD, data, SKU com zeros, consolidação por SKU e referências.
 - Compra conferida na sessão tem referência única, recebido e já transferido; sem baixa automática.
 - Triagem exige verde/saída 359/9605 com cotação e roxa/entrada para F7; ignora branca.
-- Painel lê amostras da grade e abas; a varredura completa ainda não está integrada.
-- Consulta remota real validou filtros, amostra de cores e leitura F2/F4/F7/F8; referências erradas foram recusadas.
-- F2 usa código interno; F4/F7/F8 usam número da coluna Faturamento. OCR ainda perde vínculos em algumas linhas.
-- Próxima frente: calibrar seleção e rolagem, validar nomes/códigos F7, F8 múltiplos, Compra e quantidades F4.
-- Reconciliar itens e transferências anteriores, comparar lista integral com conferência do operador.
-- Testes: `python -B -m unittest discover -s Transferencias -p "test_*.py"`.
+- Botão Buscar transferências integra varredura, leitores F4/F8/Compra, domínio e revisão de itens.
+- Consulta real encontrou marco e entradas; nova varredura não foi estável. Confirmação visual da célula ativa e limite fixo impedem avanço incerto.
+- F2 usa código interno; F4/F7/F8 usam número da coluna Faturamento. Campo isolado ampliado confirmou vínculo real F7/F8/F4 em uma entrada; F8 sem pedido e F4 com SKU candidato.
+- Retomar testes de navegação/F7, confirmar cadastro Lucas/Susana, vínculo de Compra e cobertura F4; falhas de OCR e diálogos continuam pendentes.
+- Nenhum saldo zero é presumido; operador confirma transferências anteriores. Automatizar reconciliação por referência na próxima frente.
+- Testes locais: 49 aprovados com `python -B -m unittest discover -s Transferencias -p "test_*.py"`; não houve gravação no ERP.
