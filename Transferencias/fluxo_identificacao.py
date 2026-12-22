@@ -38,14 +38,6 @@ class ItensEntrada:
 
 
 @dataclass(frozen=True)
-class SaldoItem:
-    codigo: str
-    item: str
-    transferido: object
-    completo: bool
-
-
-@dataclass(frozen=True)
 class EntradaResultado:
     codigo: str
     vendedor: str | None
@@ -53,7 +45,6 @@ class EntradaResultado:
     pedidos: tuple[str, ...] = ()
     observacoes: tuple[PedidoCompra, ...] = ()
     itens: tuple[ItemRecebido, ...] = ()
-    saldos: tuple[SaldoItem, ...] = ()
     compras: tuple[CompraConfirmada, ...] = ()
     pendencias: tuple[str, ...] = ()
 
@@ -84,12 +75,12 @@ def destino_matriz(observacoes):
     return bool(textos) and all(afirmacao.fullmatch(texto) for texto in textos)
 
 
-def identificar(triagem, ler_f8, ler_compra, ler_f4, reconciliar, *, interrompido=lambda: False):
+def identificar(triagem, ler_f8, ler_compra, ler_f4, *, interrompido=lambda: False):
     """Apura compras somente a partir de candidatos da triagem confirmada.
 
     Os callbacks precisam atestar a leitura completa, inclusive todas as linhas,
-    os vínculos do fornecedor/filial e a reconciliação individual. Qualquer dado
-    faltante vira pendência explícita; nenhum saldo prévio é assumido como zero.
+    e os vínculos do fornecedor/filial. As compras elegíveis posteriores ao
+    marco entram pela quantidade integral recebida.
     """
     linhas = tuple(triagem)
     codigos = [m.codigo for m, _, _ in linhas]
@@ -100,18 +91,18 @@ def identificar(triagem, ler_f8, ler_compra, ler_f4, reconciliar, *, interrompid
         if interrompido():
             break
         resultados.append(_entrada(movimento, vendedor, status, ler_f8, ler_compra,
-                                  ler_f4, reconciliar, interrompido))
+                                  ler_f4, interrompido))
     parou = len(resultados) != len(linhas) or interrompido()
     return ResultadoFluxo(tuple(resultados),
                          tuple(c for r in resultados for c in r.compras), parou)
 
 
-def _entrada(m, vendedor, status, ler_f8, ler_compra, ler_f4, reconciliar, interrompido):
-    pedidos, observacoes, itens, saldos, compras, pendencias = [], [], [], [], [], []
+def _entrada(m, vendedor, status, ler_f8, ler_compra, ler_f4, interrompido):
+    pedidos, observacoes, itens, compras, pendencias = [], [], [], [], []
 
     def resultado(status_final):
         return EntradaResultado(m.codigo, vendedor, status_final, tuple(pedidos), tuple(observacoes),
-                                tuple(itens), tuple(saldos), tuple(compras), tuple(pendencias))
+                                tuple(itens), tuple(compras), tuple(pendencias))
 
     def revisar(mensagem):
         pendencias.append(mensagem)
@@ -178,26 +169,9 @@ def _entrada(m, vendedor, status, ler_f8, ler_compra, ler_f4, reconciliar, inter
             quantidade(item.quantidade)
         if pendencias:
             return resultado('REVISAR')
-        for item in itens:
-            etapa = f'Reconciliação do item {item.item}'
-            verificar_interrupcao()
-            saldo = reconciliar(m, item)
-            if saldo is None or saldo.codigo != m.codigo or saldo.item != item.item:
-                pendencias.append(f'{etapa}: vínculo de transferência anterior não demonstrado.')
-                continue
-            saldos.append(saldo)
-            if not saldo.completo:
-                pendencias.append(f'{etapa}: transferências anteriores não confirmadas.')
-                continue
-            try:
-                recebido = quantidade(item.quantidade)
-                transferido = quantidade(saldo.transferido, permitir_zero=True)
-                if transferido > recebido:
-                    raise ValueError('Transferência superior à quantidade recebida.')
-                compras.append(CompraConfirmada(validar_sku(item.sku), recebido, transferido,
-                                                f'{m.codigo}/{item.item}'))
-            except ValueError as erro:
-                pendencias.append(f'{etapa}: {erro}')
+        verificar_interrupcao()
+        compras.extend(CompraConfirmada(validar_sku(item.sku), quantidade(item.quantidade),
+                                        f'{m.codigo}/{item.item}') for item in itens)
     except ValueError as erro:
         return revisar(f'{etapa}: {erro}')
     return resultado('REVISAR' if pendencias else 'CONFIRMADO')

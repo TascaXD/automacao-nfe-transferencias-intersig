@@ -156,8 +156,12 @@ def abrir():
     def buscar_automaticamente():
         nonlocal remoto, periodo, total, aviso_busca
         from busca_automatica import buscar as executar_busca
+        if compras and not messagebox.askyesno('Nova consulta',
+                'A nova busca substitui as compras conferidas nesta sessão. Continuar?', parent=root):
+            return
         total = None
         periodo = (inicio.get(), fim.get())
+        compras.clear()
         compras_automaticas.clear()
         candidatos.clear()
         aviso_busca = 'Consulta automática em andamento; prévia ainda incompleta.'
@@ -226,13 +230,13 @@ def abrir():
     entrada = ttk.Frame(itens)
     entrada.pack(fill='x')
     campos = {}
-    for rotulo, largura in [('Referência NF/item', 21), ('SKU', 12), ('Recebido', 10), ('Já transferido', 12)]:
+    for rotulo, largura in [('Referência NF/item', 21), ('SKU', 12), ('Recebido', 10)]:
         ttk.Label(entrada, text=rotulo).pack(side='left', padx=(5, 2))
-        var = tk.StringVar(value='0' if rotulo == 'Já transferido' else '')
+        var = tk.StringVar()
         ttk.Entry(entrada, textvariable=var, width=largura).pack(side='left')
         campos[rotulo] = var
 
-    lista = ttk.Treeview(itens, columns=('ref', 'sku', 'recebido', 'transferido'), show='headings', height=3)
+    lista = ttk.Treeview(itens, columns=('ref', 'sku', 'recebido'), show='headings', height=3)
     for coluna, titulo in zip(lista['columns'], campos):
         lista.heading(coluna, text=titulo)
         lista.column(coluna, width=150)
@@ -241,7 +245,7 @@ def abrir():
     def atualizar_itens():
         lista.delete(*lista.get_children())
         for item in compras_confirmadas():
-            lista.insert('', 'end', values=(item.referencia, item.sku, formatar(item.recebido), formatar(item.transferido)))
+            lista.insert('', 'end', values=(item.referencia, item.sku, formatar(item.recebido)))
 
     def compras_confirmadas():
         return tuple(compras.values()) + tuple(compras_automaticas.values())
@@ -256,13 +260,13 @@ def abrir():
             atualizar_itens()
 
     def adicionar():
-        referencia, sku, recebido, transferido = (v.get().strip() for v in campos.values())
+        referencia, sku, recebido = (v.get().strip() for v in campos.values())
         try:
             if not referencia or not sku:
                 raise ValueError('Informe a nota, o item e o SKU interno.')
-            if not messagebox.askyesno('Compra conferida', 'Você conferiu destino Matriz, SKU, quantidade e transferências anteriores deste item?', parent=root):
+            if not messagebox.askyesno('Compra conferida', 'Você conferiu que esta compra é posterior à última transferência e confirmou destino Matriz, SKU e quantidade?', parent=root):
                 return
-            item = CompraConfirmada(validar_sku(sku), quantidade(recebido), quantidade(transferido, permitir_zero=True), referencia)
+            item = CompraConfirmada(validar_sku(sku), quantidade(recebido), referencia)
             consolidar([item], [])
             if (referencia in compras or referencia in compras_automaticas) and not messagebox.askyesno('Atualizar item', 'A referência já existe. Substituir a quantidade anterior?', parent=root):
                 return
@@ -301,7 +305,7 @@ def abrir():
             linhas = arvore.selection()
             if linhas:
                 item = copia[int(linhas[0])]
-                motivo.set(' | '.join(item.pendencias) or 'Confira a origem e o saldo antes de aceitar.')
+                motivo.set(' | '.join(item.pendencias) or 'Confira a origem e a quantidade recebida antes de aceitar.')
 
         def preencher():
             linhas = arvore.selection()
@@ -313,9 +317,9 @@ def abrir():
                 janela.destroy()
                 return
             recebido = formatar(item.recebido) if item.recebido is not None else ''
-            for campo,valor in zip(campos.values(),(item.referencia,item.sku,recebido,'')):
+            for campo,valor in zip(campos.values(),(item.referencia,item.sku,recebido)):
                 campo.set(valor)
-            estado.set('Confira o destino, os valores e informe a quantidade já transferida antes de incluir.')
+            estado.set('Confira o destino Matriz e a quantidade recebida antes de incluir.')
             janela.destroy()
 
         arvore.bind('<<TreeviewSelect>>',selecionar)

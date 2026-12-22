@@ -48,7 +48,6 @@ class Solicitacao:
 class CompraConfirmada:
     sku: str
     recebido: Decimal
-    transferido: Decimal
     referencia: str
 
 
@@ -56,36 +55,29 @@ class CompraConfirmada:
 class Consolidado:
     sku: str
     recebido: Decimal
-    transferido: Decimal
     manual: Decimal
     referencias: tuple[str, ...]
     solicitacoes: tuple[int, ...]
 
     @property
-    def pendente_compra(self):
-        return self.recebido - self.transferido
-
-    @property
     def total(self):
-        return self.pendente_compra + self.manual
+        return self.recebido + self.manual
 
 
 def consolidar(compras, solicitacoes):
     """Cada compra deve identificar um item de origem já conferido no Vendas."""
-    valores = defaultdict(lambda: [Decimal(0), Decimal(0), Decimal(0), [], []])
+    valores = defaultdict(lambda: [Decimal(0), Decimal(0), [], []])
     vistos = set()
     for compra in compras:
         sku = validar_sku(compra.sku)
         recebido = quantidade(compra.recebido)
-        transferido = quantidade(compra.transferido, permitir_zero=True)
         referencia = compra.referencia.strip()
-        if not referencia or referencia in vistos or transferido > recebido:
-            raise ValueError('Compra duplicada, sem referência ou com transferência superior à entrada.')
+        if not referencia or referencia in vistos:
+            raise ValueError('Compra duplicada ou sem referência.')
         vistos.add(referencia)
         linha = valores[sku]
         linha[0] += recebido
-        linha[1] += transferido
-        linha[3].append(referencia)
+        linha[2].append(referencia)
     ids = set()
     for pedido in solicitacoes:
         sku = validar_sku(pedido.sku)
@@ -93,10 +85,10 @@ def consolidar(compras, solicitacoes):
             raise ValueError('Solicitação manual duplicada.')
         ids.add(pedido.id)
         linha = valores[sku]
-        linha[2] += quantidade(pedido.quantidade)
-        linha[4].append(pedido.id)
-    return [Consolidado(sku, recebido, transferido, manual, tuple(refs), tuple(pedidos))
-            for sku, (recebido, transferido, manual, refs, pedidos) in sorted(valores.items())]
+        linha[1] += quantidade(pedido.quantidade)
+        linha[3].append(pedido.id)
+    return [Consolidado(sku, recebido, manual, tuple(refs), tuple(pedidos))
+            for sku, (recebido, manual, refs, pedidos) in sorted(valores.items())]
 
 
 class Solicitacoes:

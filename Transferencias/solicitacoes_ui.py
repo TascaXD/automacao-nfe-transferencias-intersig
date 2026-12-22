@@ -50,8 +50,7 @@ def abrir(parent=None, compras=(), banco=None, aviso=None):
                                ('obs', 'Observação', 540), ('data', 'Data', 120)])
     ttk.Label(container, text='Prévia consolidada (compras já conferidas + solicitações manuais)').pack(
         anchor='w', pady=(10, 4))
-    previa = tabela(container, [('sku', 'SKU', 110), ('recebido', 'Recebido', 110),
-                                ('transferido', 'Já transferido', 125), ('compras', 'Pendente compra', 135),
+    previa = tabela(container, [('sku', 'SKU', 110), ('recebido', 'Compras', 135),
                                 ('manual', 'Manual', 100), ('total', 'Total a transferir', 135)])
     estado = tk.StringVar(root)
     ttk.Label(container, textvariable=estado, wraplength=850).pack(anchor='w', pady=(8, 2))
@@ -84,8 +83,7 @@ def abrir(parent=None, compras=(), banco=None, aviso=None):
             for linha in consolidar(confirmadas, pedidos):
                 consolidados[linha.sku] = linha
                 previa.insert('', 'end', iid=linha.sku, values=(
-                    linha.sku, formatar(linha.recebido), formatar(linha.transferido),
-                    formatar(linha.pendente_compra), formatar(linha.manual), formatar(linha.total)))
+                    linha.sku, formatar(linha.recebido), formatar(linha.manual), formatar(linha.total)))
             estado.set(f'{len(pedidos)} solicitação(ões) pendente(s). '
                        + ('Prévia contém compras confirmadas.' if confirmadas else
                           'Nenhuma compra confirmada disponível nesta consulta. Prévia apenas manual.')

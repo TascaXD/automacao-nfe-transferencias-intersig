@@ -1,13 +1,13 @@
 # Transferências — identificação SC → Matriz
 - Nova entrada: `Identificar Transferencias.cmd`; mantém o piloto XML anterior.
 - Lista manual SQLite fora do Git, CRUD, data, SKU com zeros, consolidação por SKU e referências.
-- Compra conferida na sessão tem referência única, recebido e já transferido; sem baixa automática.
+- Compra conferida na sessão tem referência única e quantidade integral recebida; sem baixa automática.
 - Triagem exige verde/saída 359/9605 com cotação e roxa/entrada para F7; ignora branca.
 - Botão Buscar transferências integra varredura, leitores F4/F8/Compra, domínio e revisão de itens.
 - Consulta real encontrou marco e entradas; nova varredura não foi estável. Confirmação visual da célula ativa e limite fixo impedem avanço incerto.
 - F2 usa código interno; F4/F7/F8 usam número da coluna Faturamento. Campo isolado ampliado confirmou vínculo real F7/F8/F4 em uma entrada; F8 sem pedido e F4 com SKU candidato.
 - Retomar testes de navegação/F7, confirmar cadastro Lucas/Susana, vínculo de Compra e cobertura F4; falhas de OCR e diálogos continuam pendentes.
-- Nenhum saldo zero é presumido; operador confirma transferências anteriores. Automatizar reconciliação por referência na próxima frente.
+- Regra confirmada pelo usuário: somente compras acima do marco da última transferência, pela quantidade integral; removida a reconciliação de transferências parciais. Nova busca substitui compras da anterior.
 - Testes locais: 49 aprovados com `python -B -m unittest discover -s Transferencias -p "test_*.py"`; não houve gravação no ERP.
 - Segundo plano (Vendas real): `PrintWindow` funcionou encoberto. Cliques e menus oscilaram e às vezes ativaram o RemoteApp; setas e roda não avançaram com foco externo, inclusive `SendMessageTimeout` e envio ao `IHWindowClass`.
 - UI Automation não expôs descendentes da janela RAIL; a conexão existente não expôs COM `OBJID_NATIVEOM`. O ActiveX RDP 10 independente inicializou `IMsRdpClientNonScriptable` (SendKeys) localmente sem conectar; avaliar login autorizado em cliente próprio para testar controle sem foco.

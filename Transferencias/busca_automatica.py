@@ -35,7 +35,7 @@ def apresentar(resultado, varredura, registros, detalhes_pendentes):
     for pendencia in varredura.pendencias:
         linhas.append(f'Pendência de varredura: {pendencia}')
     if varredura.saidas:
-        linhas.append('Saídas 359 mais recentes que o marco pesquisado, para conferência de transferências anteriores:')
+        linhas.append('Saídas 359 sem cotação mais recentes que o marco pesquisado:')
         linhas.extend(f'Código {r.movimento.codigo} | Faturamento {r.faturamento or "a conferir"}' for r in varredura.saidas)
     recebidos = defaultdict(Decimal)
     referencias = set()
@@ -70,10 +70,10 @@ def apresentar(resultado, varredura, registros, detalhes_pendentes):
     pendentes = sum(bool(e.pendencias or detalhes_pendentes.get(e.codigo)) for e in resultado.entradas)
     resumo = (f'{len(resultado.entradas)} entrada(s) verificadas | {pendentes} com pendências | '
               f'{len(resultado.compras)} item(ns) confirmados')
-    if not resultado.completo or varredura.pendencias or varredura.marco is None:
+    if not resultado.completo or any(detalhes_pendentes.values()) or varredura.pendencias or varredura.marco is None:
         resumo += ' | Resultado parcial: revisão necessária.'
     if recebidos:
-        linhas.append('\nQuantidades recebidas identificadas (prévia parcial; não são saldo a transferir):')
+        linhas.append('\nQuantidades recebidas identificadas (inclui itens aguardando revisão):')
         linhas.extend(f'SKU {sku}: {formatar(qtd)}' for sku,qtd in sorted(recebidos.items()))
     return Busca(resultado.compras, '\n'.join(linhas), resumo, tuple(candidatos))
 
@@ -155,7 +155,5 @@ def buscar(app, inicio, fim, *, progresso=lambda _: None, interrompido=lambda: F
         confere = bool(fornecedor and normalizar(l.fornecedor) == normalizar(fornecedor))
         return PedidoCompra(l.pedido, filial, confere, l.observacoes, l.completo)
 
-    # O ERP ainda não demonstra automaticamente um vínculo item-a-item entre
-    # cada recebimento e saídas anteriores: nenhum saldo zero é presumido.
-    resultado = identificar(triagem, vinculos, compra, itens, lambda *_: None, interrompido=parado)
+    resultado = identificar(triagem, vinculos, compra, itens, interrompido=parado)
     return apresentar(resultado, varredura, registros, pendencias)

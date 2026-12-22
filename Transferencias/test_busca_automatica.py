@@ -10,7 +10,7 @@ from varredura import RegistroGrade, ResultadoVarredura
 
 
 class TestBusca(unittest.TestCase):
-    def test_leitura_em_ordem_e_revisao_sem_saldo(self):
+    def test_leitura_em_ordem_e_quantidade_integral(self):
         dia = date(2026, 12, 20)
         registro = RegistroGrade(0, Movimento('101',dia,'07','E',True,cor='roxa'),
                                  '202','SUSANA','CONSULTAR F8','Fornecedor A')
@@ -31,10 +31,10 @@ class TestBusca(unittest.TestCase):
             resultado = buscar(app,'01/12/2026','21/12/2026')
         self.assertEqual([c.args[1] for c in motor.abrir_aba.call_args_list],['F8','F4'])
         self.assertEqual([c.args[0] for c in app.pedido.call_args_list],['123','124'])
-        self.assertEqual(resultado.compras,())
+        self.assertEqual([i.recebido for i in resultado.compras], [Decimal('3'), Decimal('2')])
         self.assertEqual([i.referencia for i in resultado.candidatos],['101/1','101/2'])
         self.assertIn('SKU 0012: 5',resultado.relatorio)
-        self.assertIn('Resultado parcial',resultado.resumo)
+        self.assertNotIn('Resultado parcial',resultado.resumo)
 
     def test_sem_marco_nao_abre_detalhes(self):
         registro = RegistroGrade(0, Movimento('101',date(2026,12,20),'07','E',True,cor='roxa'),

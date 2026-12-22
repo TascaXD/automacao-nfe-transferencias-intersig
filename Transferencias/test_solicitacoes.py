@@ -26,16 +26,16 @@ class TestSolicitacoes(unittest.TestCase):
         reaberto.delete(id)
         self.assertEqual(self.banco.list(), [])
 
-    def test_consolidacao_parcial_e_solicitacoes_sem_compra(self):
+    def test_consolidacao_integral_e_solicitacoes_sem_compra(self):
         a = self.banco.add('00123', '2', 'Chat A')
         b = self.banco.add('00123', '3', 'Chat B')
         self.banco.add('123', '1', '')
-        compras = [CompraConfirmada('00123', 10, 2, 'NF 1 item 1'),
-                   CompraConfirmada('00123', 4, 4, 'NF 2 item 1')]
+        compras = [CompraConfirmada('00123', 10, 'NF 1 item 1'),
+                   CompraConfirmada('00123', 4, 'NF 2 item 1')]
         linhas = consolidar(compras, self.banco.list())
         self.assertEqual([i.sku for i in linhas], ['00123', '123'])
         linha = linhas[0]
-        self.assertEqual((linha.recebido, linha.transferido, linha.manual, linha.total), (14, 6, 5, 13))
+        self.assertEqual((linha.recebido, linha.manual, linha.total), (14, 5, 19))
         self.assertEqual(linha.solicitacoes, (a, b))
         self.assertEqual(linha.referencias, ('NF 1 item 1', 'NF 2 item 1'))
         self.assertEqual(linhas[1].total, 1)
@@ -48,9 +48,9 @@ class TestSolicitacoes(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.banco.add('1O23', '1')
         self.assertEqual(self.banco.list(), [])
-        compra = CompraConfirmada('123', 5, 1, 'item')
-        for compras in ([compra, compra], [compra, CompraConfirmada('456', 5, 1, 'item')],
-                        [CompraConfirmada('123', 5, 6, 'item')]):
+        compra = CompraConfirmada('123', 5, 'item')
+        for compras in ([compra, compra], [compra, CompraConfirmada('456', 5, 'item')],
+                        [CompraConfirmada('123', 5, '')]):
             with self.assertRaises(ValueError):
                 consolidar(compras, [])
         self.banco.add('123', '1')
@@ -70,7 +70,7 @@ class TestSolicitacoes(unittest.TestCase):
         root.withdraw()
         self.addCleanup(root.destroy)
         self.banco.add('00123', '2')
-        confirmadas = [CompraConfirmada('00123', 10, 2, 'NF 1 item 1')]
+        confirmadas = [CompraConfirmada('00123', 10, 'NF 1 item 1')]
         janela = abrir(root, lambda: confirmadas, self.banco)
         janela.withdraw()
 
@@ -82,11 +82,11 @@ class TestSolicitacoes(unittest.TestCase):
         widgets = list(filhos(janela))
         previa = next(i for i in widgets if isinstance(i, ttk.Treeview) and 'total' in i['columns'])
         self.assertEqual(tuple(map(str, previa.item('00123', 'values'))),
-                         ('00123', '10', '2', '8', '2', '10'))
+                         ('00123', '10', '2', '12'))
         confirmadas.clear()
         next(i for i in widgets if isinstance(i, ttk.Button) and i['text'] == 'Atualizar prévia').invoke()
         self.assertEqual(tuple(map(str, previa.item('00123', 'values'))),
-                         ('00123', '0', '0', '0', '2', '2'))
+                         ('00123', '0', '2', '2'))
         self.assertEqual(len(self.banco.list()), 1)
 
 
