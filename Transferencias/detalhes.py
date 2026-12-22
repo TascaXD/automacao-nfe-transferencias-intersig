@@ -5,7 +5,7 @@ grade só é considerada completa mediante contador explícito; uma amostra
 legível não prova que todos os registros estão visíveis.
 """
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import re
 from PIL import Image, ImageOps
 
@@ -20,6 +20,8 @@ class ItemF4:
     item: str
     sku: str
     quantidade: Decimal | None
+    valor_unitario: Decimal | None = None
+    total: Decimal | None = None
 
     @property
     def referencia(self):
@@ -33,6 +35,7 @@ class LeituraF4:
     completo: bool
     total: int | None = None
     fornecedor: str = ''
+    total_produtos: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -66,6 +69,68 @@ def _linhas(imagem, caixa):
 def _campo(linha, inicio, fim):
     return ' '.join(w['text'] for w in linha
                     if inicio <= (w['x'] + w['width'] / 2) / 2 < fim).strip()
+
+
+def _valor_monetario(texto):
+    limpo = (texto or '').strip().replace('R$', '').replace(' ', '')
+    if not limpo:
+        return None
+    if not re.fullmatch(r'(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d{1,4})?', limpo):
+        return None
+    try:
+        valor = Decimal(limpo.replace('.', '').replace(',', '.'))
+    except InvalidOperation:
+        return None
+    return valor if valor >= 0 else None
+
+
+def _colunas_f4(imagem):
+    """Localiza as faixas horizontais das colunas da aba F4 pelo cabeçalho."""
+    padrao = {
+        'item': (18, 86),
+        'codigo': (86, 140),
+        'quantidade': (490, 560),
+        'valor_unitario': (560, 650),
+        'total': (650, 740),
+    }
+    try:
+        palavras = c.words(imagem.crop((0, 210, 1260, 245)))
+    except Exception:
+        return padrao
+
+    encontradas = []
+    for w in palavras:
+        t = normalizar(w['text'])
+        x = w['x'] / 2
+        if t == 'ITEM':
+            encontradas.append(('item', x))
+        elif t == 'CODIGO':
+            encontradas.append(('codigo', x))
+        elif re.fullmatch(r'[QO]UANTIDADE', t):
+            encontradas.append(('quantidade', x))
+        elif t == 'VALOR':
+            encontradas.append(('valor_unitario', x))
+        elif t == 'TOTAL':
+            encontradas.append(('total', x))
+        elif t in ('DESCRICAO', 'UNID', 'UNID.', 'DESCONTO'):
+            encontradas.append((f'_sep_{t}', x))
+
+    if not encontradas:
+        return padrao
+
+    encontradas.sort(key=lambda par: par[1])
+    faixas = dict(padrao)
+    for idx, (nome, x) in enumerate(encontradas):
+        if nome.startswith('_sep_'):
+            continue
+        inicio = max(0, x - 10)
+        fim = 1260
+        for prox_nome, prox_x in encontradas[idx + 1:]:
+            if prox_x > x + 15:
+                fim = prox_x - 4
+                break
+        faixas[nome] = (inicio, fim)
+    return faixas
 
 
 def _identidade(imagem, faturamento, aba):
@@ -167,7 +232,7 @@ def _quantidade_celula(imagem, linha, texto):
     individual = _texto(imagem, caixa)
     if ',' not in individual and isinstance(imagem, Image.Image):
         recorte = imagem.crop((500, y-12, 558, y+6))
-        grande = ImageOps.expand(recorte.resize((recorte.width*4, recorte.height*4)),12,'white')
+        grande = ImageOps.expand(recorte.resize((recorte.width*4, recorte.height*4)), 12, 'white')
         individual = ' '.join(w['text'] for w in c.words(grande))
     if ',' not in individual or re.sub(r'\D', '', individual) != re.sub(r'\D', '', texto):
         return None
@@ -178,13 +243,16 @@ def ler_f4(imagem, faturamento, *, total_esperado=None):
     pendencias = _identidade(imagem, faturamento, 'F4')
     if pendencias:
         return LeituraF4((), tuple(pendencias), False)
+    faixas = _colunas_f4(imagem)
     itens = []
     vistos = set()
     linhas = _linhas(imagem, (0, 235, 1260, 605))
     for linha in linhas:
-        item = _campo(linha, 18, 86)
-        sku = _campo(linha, 86, 140)
-        qtd = _campo(linha, 490, 560)
+        item = _campo(linha, *faixas['item'])
+        sku = _campo(linha, *faixas['codigo'])
+        qtd = _campo(linha, *faixas['quantidade'])
+        val_unit_txt = _campo(linha, *faixas['valor_unitario'])
+        total_txt = _campo(linha, *faixas['total'])
         # Linhas de descrição adicionais não são itens por si sós.
         if not item and not sku:
             continue
@@ -201,13 +269,34 @@ def ler_f4(imagem, faturamento, *, total_esperado=None):
             valor = _quantidade_celula(imagem, linha, qtd)
         if valor is None:
             pendencias.append('Quantidade de item ilegível; SKU disponível para revisão.')
-        itens.append(ItemF4(numero_faturamento(faturamento), str(sequencia), sku, valor))
+        val_unit = _valor_monetario(val_unit_txt)
+        total_item = _valor_monetario(total_txt)
+        itens.append(ItemF4(
+            numero_faturamento(faturamento),
+            str(sequencia),
+            sku,
+            valor,
+            valor_unitario=val_unit,
+            total=total_item,
+        ))
     if not itens:
         pendencias.append('Nenhum item de produto legível.')
     elif [int(i.item) for i in itens] != list(range(1, len(itens) + 1)):
         pendencias.append('Sequência de itens descontínua; possível rolagem ou omissão.')
     total = _contador(imagem, total_esperado, len(itens), pendencias, _fim_grade(imagem, linhas))
-    return LeituraF4(tuple(itens), tuple(dict.fromkeys(pendencias)), not pendencias, total, _fornecedor(imagem))
+    total_produtos = (
+        sum((i.total for i in itens if i.total is not None), Decimal(0))
+        if itens and all(i.total is not None for i in itens)
+        else None
+    )
+    return LeituraF4(
+        tuple(itens),
+        tuple(dict.fromkeys(pendencias)),
+        not pendencias,
+        total,
+        _fornecedor(imagem),
+        total_produtos,
+    )
 
 
 def ler_f8(imagem, faturamento, *, total_esperado=None):
@@ -233,15 +322,15 @@ def ler_f8(imagem, faturamento, *, total_esperado=None):
     # Conferir o campo Código isolado, com dois limiares, e garantir que
     # toda a área após a primeira linha esteja visualmente vazia.
     if not linhas and isinstance(imagem, Image.Image):
-        fundo = imagem.crop((25,254,1273,649)).convert('L')
+        fundo = imagem.crop((25, 254, 1273, 649)).convert('L')
         if fundo.getextrema()[0] >= 245:
-            recorte = imagem.crop((26,239,99,252)).getchannel('R')
+            recorte = imagem.crop((26, 239, 99, 252)).getchannel('R')
             if total_esperado is None and recorte.getextrema()[0] < 130:
-                total_esperado=1
+                total_esperado = 1
             leituras = []
-            for limiar in (180,210):
+            for limiar in (180, 210):
                 alto = recorte.point(lambda pixel: 255 if pixel > limiar else 0)
-                alto = ImageOps.expand(alto.resize((alto.width*4,alto.height*4)),20,'white')
+                alto = ImageOps.expand(alto.resize((alto.width*4, alto.height*4)), 20, 'white')
                 leituras.append(' '.join(w['text'] for w in c.words(alto)))
             if leituras[0] == leituras[1] and re.fullmatch(r'\d{3,9}', leituras[0]):
                 pedidos.append(leituras[0])
@@ -268,9 +357,11 @@ def ler_compra(imagem, pedido, *, fornecedor_esperado=None):
     # algum valor/observação da linha. Cabeçalhos faltantes bloqueiam o vínculo.
     cabecalho = c.words(imagem.crop((0, 245, 1280, 277)))
     colunas = [(normalizar(w['text']), w['x'] / 2) for w in cabecalho]
+
     def localizar(nome):
         xs = [x for texto, x in colunas if texto == nome]
         return xs[0] if len(xs) == 1 else None
+
     cod_x, filial_x, fornecedor_x = map(localizar, ('CODIGO', 'EMPRESA', 'FORNECEDOR'))
     if None in (cod_x, filial_x, fornecedor_x):
         pendencias.append('Colunas código, empresa e fornecedor não confirmadas.')
@@ -279,6 +370,7 @@ def ler_compra(imagem, pedido, *, fornecedor_esperado=None):
             proximas = [outro for _, outro in colunas if outro > x + 12]
             fim = min(proximas, default=1280)
             return _campo(linha, x, fim)
+
         candidatas = [l for l in _linhas(imagem, (0, 277, 1280, 330))
                       if campo_coluna(l, cod_x) == pedido]
         if len(candidatas) != 1:
@@ -294,24 +386,26 @@ def ler_compra(imagem, pedido, *, fornecedor_esperado=None):
     rotulos = [_texto(obs, (0, 3, 115, 42)), _texto(obs, (0, 43, 115, 80))]
     if not all('OBSERVA' in normalizar(t) for t in rotulos):
         pendencias.append('Rótulos das duas observações não confirmados.')
+
     def ler_observacao(inicio, fim):
-        texto = _texto(obs, (115,inicio,890,fim))
+        texto = _texto(obs, (115, inicio, 890, fim))
         normal = normalizar(texto)
-        if (isinstance(obs, Image.Image) and 'VENDIDO' in normal and re.search(r'\bSC\b',normal)
-                and not re.search(r'\bPOR\s+SC\b',normal)):
-            recorte = obs.crop((117,inicio+1,889,fim-1))
-            leituras=[]
-            for variante in (recorte,ImageOps.autocontrast(recorte.convert('L'))):
-                grande=ImageOps.expand(variante.resize((variante.width*2,variante.height*2)),12,'white')
+        if (isinstance(obs, Image.Image) and 'VENDIDO' in normal and re.search(r'\bSC\b', normal)
+                and not re.search(r'\bPOR\s+SC\b', normal)):
+            recorte = obs.crop((117, inicio + 1, 889, fim - 1))
+            leituras = []
+            for variante in (recorte, ImageOps.autocontrast(recorte.convert('L'))):
+                grande = ImageOps.expand(variante.resize((variante.width * 2, variante.height * 2)), 12, 'white')
                 leituras.append(' '.join(w['text'] for w in c.words(grande)))
-            if all(re.search(r'\bPOR\s+SC\b',normalizar(t)) for t in leituras):
+            if all(re.search(r'\bPOR\s+SC\b', normalizar(t)) for t in leituras):
                 return leituras[0]
         return texto
-    observacoes = (ler_observacao(3,42), ler_observacao(43,80))
+
+    observacoes = (ler_observacao(3, 42), ler_observacao(43, 80))
     if not any(observacoes):
         pendencias.append('Observações vazias ou ilegíveis.')
     elif isinstance(obs, Image.Image):
-        for valor, inicio, fim in zip(observacoes, (3,43), (42,80)):
-            if not valor and obs.crop((121,inicio+4,885,fim-4)).convert('L').getextrema()[0] < 200:
+        for valor, inicio, fim in zip(observacoes, (3, 43), (42, 80)):
+            if not valor and obs.crop((121, inicio + 4, 885, fim - 4)).convert('L').getextrema()[0] < 200:
                 pendencias.append('Observação aparentemente vazia contém texto ou marca ilegível.')
     return LeituraCompra(pedido, filial, fornecedor, observacoes, tuple(pendencias), not pendencias)

@@ -1,3 +1,4 @@
+from datetime import datetime
 import tempfile
 import unittest
 from decimal import Decimal
@@ -18,7 +19,7 @@ class TestOrcamento(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as tmp:
             banco = Solicitacoes(Path(tmp) / 'extras.sqlite3')
-            banco.add('00123', '3,5', 'Extra chat')
+            banco.add('00123', '3,5')
             plano = montar_plano(consolidar(compras, banco.list()))
 
         por_sku = {i.sku: i for i in plano.itens}
@@ -28,18 +29,26 @@ class TestOrcamento(unittest.TestCase):
         self.assertFalse(por_sku['00123'].verificar_custo)
         self.assertIsNone(por_sku['00123'].custo_esperado)
 
-    def test_grava_quando_custo_intersig_bate_com_nf_e_ignora_custo_de_manual(self):
-        compras = [CompraConfirmada('39736', Decimal('50'), '101/1', Decimal('15.00'))]
+    def test_grava_quando_total_das_nfs_e_custos_batem_com_intersig(self):
+        compras = [
+            CompraConfirmada('39736', Decimal('50'), '101/1', Decimal('15.00')),
+        ]
         with tempfile.TemporaryDirectory() as tmp:
             banco = Solicitacoes(Path(tmp) / 'extras.sqlite3')
-            banco.add('00123', '2', 'Manual')
-            plano = montar_plano(consolidar(compras, banco.list()))
+            banco.add('00123', '2')
+            plano = montar_plano(
+                consolidar(compras, banco.list()),
+                total_nfs_esperado='750,00',
+                data_hora_minima=datetime(2026, 7, 10, 10, 0),
+            )
 
         driver = Mock()
         driver.ler_vendedor_atual.return_value = 'LUCAS SC'
         driver.ler_resumo_tela.return_value = {
             'cliente': '9605 - MATRIZ',
             'midia': '42 - Cliente Ativo',
+            'data_hora': '10/07/2026 10:57',
+            'total_orcamento': '950,00',
             'itens': [
                 {'sku': '39736', 'quantidade': '50', 'custo_unitario': '15,00', 'subtotal': '750,00'},
                 {'sku': '00123', 'quantidade': '2', 'custo_unitario': None},
@@ -54,31 +63,36 @@ class TestOrcamento(unittest.TestCase):
         driver.buscar_custo_ultima_entrada.assert_called_once_with()
         driver.gravar_orcamento.assert_called_once_with()
 
-    def test_bloqueia_gravacao_se_custo_intersig_divergir_da_nf_ou_subtotal_errado(self):
+    def test_bloqueia_gravacao_se_data_anterior_ou_total_divergente(self):
         compras = [CompraConfirmada('39736', Decimal('50'), '101/1', Decimal('15.00'))]
-        plano = montar_plano(consolidar(compras, []))
+        plano = montar_plano(
+            consolidar(compras, []),
+            total_nfs_esperado='9.618,59',
+            data_hora_minima=datetime(2026, 7, 10, 11, 0),
+        )
         driver = Mock()
         driver.ler_vendedor_atual.return_value = 'LUCAS SC'
         driver.ler_resumo_tela.return_value = {
             'cliente': '9605 - MATRIZ',
             'midia': '42 - Cliente Ativo',
+            'data_hora': '10/07/2026 10:50',
+            'total_orcamento': '14.829,56',
             'itens': [
-                {'sku': '39736', 'quantidade': '50', 'custo_unitario': '18,90', 'subtotal': '700,00'},
+                {'sku': '39736', 'quantidade': '50', 'custo_unitario': '15,00', 'subtotal': '750,00'},
             ],
         }
 
         res = gerar_orcamento(driver, plano)
         self.assertFalse(res['conferido'])
         self.assertFalse(res['gravado'])
-        self.assertEqual(len(res['pendencias']), 2)
-        self.assertIn('custo incoerente', res['pendencias'][0])
-        self.assertIn('subtotal incoerente', res['pendencias'][1])
+        self.assertTrue(any('anterior' in p for p in res['pendencias']))
+        self.assertTrue(any('diverge da soma das NFs' in p for p in res['pendencias']))
         driver.gravar_orcamento.assert_not_called()
 
     def test_fluxo_completo_nf_mais_sku_extra_grava_orcamento(self):
         with tempfile.TemporaryDirectory() as tmp:
             banco = Solicitacoes(Path(tmp) / 'extras.sqlite3')
-            banco.add('00123', '4', 'Pedido no chat')
+            banco.add('00123', '4')
 
             busca = Busca(
                 compras=(CompraConfirmada('39736', Decimal('50'), '101/1', Decimal('22.40')),),
@@ -90,6 +104,8 @@ class TestOrcamento(unittest.TestCase):
             driver.ler_resumo_tela.return_value = {
                 'cliente': '9605 - MATRIZ',
                 'midia': '42 - Cliente Ativo',
+                'data_hora': '22/12/2026 10:40',
+                'total_orcamento': '1.120,00',
                 'itens': [
                     {'sku': '00123', 'quantidade': '4', 'custo_unitario': None},
                     {'sku': '39736', 'quantidade': '50', 'custo_unitario': '22,40', 'subtotal': '1120,00'},

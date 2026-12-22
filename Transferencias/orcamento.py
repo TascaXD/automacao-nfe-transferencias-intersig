@@ -1,5 +1,6 @@
 """Etapa 2 (Orçamento SC → Matriz): preenche, aciona busca de custo do INTERSIG, confere e grava."""
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
 import re
 
@@ -13,6 +14,7 @@ class ConfiguracaoRota:
     origem_nome: str
     cliente_codigo: str
     cliente_nome: str
+    centro_custo: str
     midia_codigo: str
     midia_nome: str
     custo_modo: str
@@ -25,6 +27,7 @@ ROTA_SC_MATRIZ = ConfiguracaoRota(
     origem_nome='FILIAL SC',
     cliente_codigo='9605',
     cliente_nome='MATRIZ',
+    centro_custo='39',
     midia_codigo='42',
     midia_nome='Cliente Ativo',
     custo_modo='ULTIMA_ENTRADA',
@@ -46,6 +49,8 @@ class ItemOrcamento:
 class PlanoOrcamento:
     configuracao: ConfiguracaoRota
     itens: tuple[ItemOrcamento, ...]
+    total_nfs_esperado: Decimal | None = None
+    data_hora_minima: datetime | None = None
 
     @property
     def total_itens(self) -> int:
@@ -56,7 +61,29 @@ class PlanoOrcamento:
         return sum((item.quantidade for item in self.itens), Decimal(0))
 
 
-def montar_plano(consolidados, configuracao: ConfiguracaoRota = ROTA_SC_MATRIZ) -> PlanoOrcamento:
+def _decimal_monetario(valor) -> Decimal | None:
+    if valor is None:
+        return None
+    texto = str(valor).strip().replace('R$', '').strip()
+    if not texto:
+        return None
+    if ',' in texto and '.' in texto:
+        texto = texto.replace('.', '').replace(',', '.')
+    elif ',' in texto:
+        texto = texto.replace(',', '.')
+    try:
+        return Decimal(texto)
+    except Exception:
+        return None
+
+
+def montar_plano(
+    consolidados,
+    configuracao: ConfiguracaoRota = ROTA_SC_MATRIZ,
+    *,
+    total_nfs_esperado: Decimal | str | None = None,
+    data_hora_minima: datetime | None = None,
+) -> PlanoOrcamento:
     """Monta o plano consolidado marcando conferência de custo apenas para itens de NF."""
     itens = []
     vistos = set()
@@ -104,9 +131,12 @@ def montar_plano(consolidados, configuracao: ConfiguracaoRota = ROTA_SC_MATRIZ) 
     if not itens:
         raise ValueError('Nenhum item para gerar orçamento.')
 
+    total_nf = _decimal_monetario(total_nfs_esperado)
     return PlanoOrcamento(
         configuracao=configuracao,
         itens=tuple(sorted(itens, key=lambda i: i.sku)),
+        total_nfs_esperado=total_nf,
+        data_hora_minima=data_hora_minima,
     )
 
 
@@ -123,6 +153,30 @@ def conferir_cabecalho_orcamento(
     if not cod_midia or cod_midia[1].lstrip('0') != configuracao.midia_codigo.lstrip('0'):
         pendencias.append(f'Mídia esperada {configuracao.midia_codigo}, lida: {midia_lida!r}.')
     return not pendencias, tuple(pendencias)
+
+
+def conferir_data_hora_orcamento(
+    data_hora_lida: datetime | str | None,
+    data_hora_minima: datetime | None,
+) -> tuple[bool, tuple[str, ...]]:
+    """Valida se a data/hora do orçamento não é anterior à entrada das NFs."""
+    if data_hora_minima is None or data_hora_lida is None:
+        return True, ()
+    if isinstance(data_hora_lida, datetime):
+        lida = data_hora_lida
+    else:
+        texto = str(data_hora_lida).strip()
+        m = re.search(r'(\d{2}/\d{2}/\d{4})\s+(\d{2}:\d{2}(?::\d{2})?)', texto)
+        if not m:
+            return False, (f'Data/hora do orçamento ilegível: {data_hora_lida!r}.',)
+        fmt = '%d/%m/%Y %H:%M:%S' if len(m.group(2)) == 8 else '%d/%m/%Y %H:%M'
+        lida = datetime.strptime(f'{m.group(1)} {m.group(2)}', fmt)
+    if lida < data_hora_minima:
+        return False, (
+            f'Data/hora do orçamento ({lida.strftime("%d/%m/%Y %H:%M")}) é anterior '
+            f'à entrada da NF ({data_hora_minima.strftime("%d/%m/%Y %H:%M")}).',
+        )
+    return True, ()
 
 
 def conferir_itens_tela(
@@ -158,10 +212,7 @@ def conferir_itens_tela(
                 f'SKU {sku} com quantidade divergente: esperado {formatar(item.quantidade)}, lido {formatar(qtd_lida)}.'
             )
         if item.verificar_custo:
-            try:
-                custo_val = quantidade(custo_lido, casas=6) if custo_lido is not None else None
-            except ValueError:
-                custo_val = None
+            custo_val = _decimal_monetario(custo_lido)
             if custo_val is None or custo_val <= 0:
                 pendencias.append(f'SKU {sku} (NF) sem último custo válido após busca no INTERSIG.')
                 continue
@@ -171,16 +222,16 @@ def conferir_itens_tela(
                     f'orçamento {formatar(custo_val)}.'
                 )
             if subtotal_lido is not None:
-                try:
-                    sub_val = quantidade(subtotal_lido, casas=4)
+                sub_val = _decimal_monetario(subtotal_lido)
+                if sub_val is None:
+                    pendencias.append(f'SKU {sku} (NF) com subtotal ilegível: {subtotal_lido!r}.')
+                else:
                     sub_esp = (qtd_lida * custo_val).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
                     if abs(sub_val - sub_esp) > Decimal('0.01'):
                         pendencias.append(
                             f'SKU {sku} (NF) com subtotal incoerente: esperado {formatar(sub_esp)}, '
                             f'lido {formatar(sub_val)}.'
                         )
-                except ValueError:
-                    pendencias.append(f'SKU {sku} (NF) com subtotal ilegível: {subtotal_lido!r}.')
 
     for sku in lidos:
         if sku not in esperados:
@@ -189,12 +240,61 @@ def conferir_itens_tela(
     return not pendencias, tuple(pendencias)
 
 
+def conferir_total_nfs(
+    plano: PlanoOrcamento,
+    total_orcamento_lido,
+    itens_lidos,
+    *,
+    tolerancia_total: Decimal = Decimal('0.05'),
+) -> tuple[bool, tuple[str, ...]]:
+    """Compara o total dos itens de NF com o total esperado das NFs do Gerenciador."""
+    if plano.total_nfs_esperado is None:
+        return True, ()
+
+    tem_manual = any(not i.verificar_custo for i in plano.itens)
+    if not tem_manual and total_orcamento_lido is not None:
+        lido = _decimal_monetario(total_orcamento_lido)
+        if lido is None:
+            return False, (f'Total do orçamento ilegível: {total_orcamento_lido!r}.',)
+        if abs(lido - plano.total_nfs_esperado) > tolerancia_total:
+            return False, (
+                f'Total do orçamento ({formatar(lido)}) diverge da soma das NFs '
+                f'({formatar(plano.total_nfs_esperado)}).',
+            )
+        return True, ()
+
+    # Quando há SKUs manuais, soma apenas os subtotais dos itens vindos de NF.
+    skus_nf = {i.sku for i in plano.itens if i.verificar_custo}
+    soma_nf = Decimal(0)
+    for linha in itens_lidos or ():
+        try:
+            sku = validar_sku(linha['sku'])
+        except (KeyError, ValueError, TypeError):
+            continue
+        if sku not in skus_nf:
+            continue
+        sub = _decimal_monetario(linha.get('subtotal'))
+        if sub is None:
+            qtd = _decimal_monetario(linha.get('quantidade')) or Decimal(0)
+            custo = _decimal_monetario(linha.get('custo_unitario')) or Decimal(0)
+            sub = (qtd * custo).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        soma_nf += sub
+
+    if abs(soma_nf - plano.total_nfs_esperado) > tolerancia_total:
+        return False, (
+            f'Soma dos itens de NF no orçamento ({formatar(soma_nf)}) diverge da soma das NFs '
+            f'do Gerenciador ({formatar(plano.total_nfs_esperado)}).',
+        )
+    return True, ()
+
+
 def gerar_orcamento(
     driver,
     plano: PlanoOrcamento,
     *,
     gravar: bool = True,
     tolerancia_custo: Decimal = Decimal('0.01'),
+    tolerancia_total: Decimal = Decimal('0.05'),
     progresso=lambda _: None,
     interrompido=lambda: False,
 ) -> dict:
@@ -236,11 +336,17 @@ def gerar_orcamento(
     ok_cab, pend_cab = conferir_cabecalho_orcamento(
         resumo.get('cliente', ''), resumo.get('midia', ''), c
     )
+    ok_data, pend_data = conferir_data_hora_orcamento(
+        resumo.get('data_hora'), plano.data_hora_minima
+    )
     ok_itens, pend_itens = conferir_itens_tela(
         plano, resumo.get('itens'), tolerancia_custo=tolerancia_custo
     )
-    pendencias = pend_cab + pend_itens
-    conferido = ok_cab and ok_itens
+    ok_total, pend_total = conferir_total_nfs(
+        plano, resumo.get('total_orcamento'), resumo.get('itens'), tolerancia_total=tolerancia_total
+    )
+    pendencias = pend_cab + pend_data + pend_itens + pend_total
+    conferido = ok_cab and ok_data and ok_itens and ok_total
 
     numero_orcamento = ''
     gravado = False
