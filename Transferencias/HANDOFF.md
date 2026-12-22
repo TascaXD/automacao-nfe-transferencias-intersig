@@ -9,3 +9,5 @@
 - Retomar testes de navegação/F7, confirmar cadastro Lucas/Susana, vínculo de Compra e cobertura F4; falhas de OCR e diálogos continuam pendentes.
 - Nenhum saldo zero é presumido; operador confirma transferências anteriores. Automatizar reconciliação por referência na próxima frente.
 - Testes locais: 49 aprovados com `python -B -m unittest discover -s Transferencias -p "test_*.py"`; não houve gravação no ERP.
+- Segundo plano (Vendas real): `PrintWindow` funcionou encoberto. Cliques e menus oscilaram e às vezes ativaram o RemoteApp; setas e roda não avançaram com foco externo, inclusive `SendMessageTimeout` e envio ao `IHWindowClass`.
+- UI Automation não expôs descendentes da janela RAIL; a conexão existente não expôs COM `OBJID_NATIVEOM`. O ActiveX RDP 10 independente inicializou `IMsRdpClientNonScriptable` (SendKeys) localmente sem conectar; avaliar login autorizado em cliente próprio para testar controle sem foco.
