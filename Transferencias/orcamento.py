@@ -1,6 +1,6 @@
-"""Domínio e orquestração em modo conferência da Etapa 2 (Orçamento SC → Matriz)."""
+"""Etapa 2 (Orçamento SC → Matriz): preenche, aciona busca de custo do INTERSIG, confere e grava."""
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import re
 
 from solicitacoes import Consolidado, formatar, quantidade, validar_sku
@@ -17,7 +17,6 @@ class ConfiguracaoRota:
     midia_nome: str
     custo_modo: str
     preservar_vendedor: bool = True
-    exigir_confirmacao_humana: bool = True
 
 
 ROTA_SC_MATRIZ = ConfiguracaoRota(
@@ -30,7 +29,6 @@ ROTA_SC_MATRIZ = ConfiguracaoRota(
     midia_nome='Cliente Ativo',
     custo_modo='ULTIMA_ENTRADA',
     preservar_vendedor=True,
-    exigir_confirmacao_humana=True,
 )
 
 
@@ -38,24 +36,16 @@ ROTA_SC_MATRIZ = ConfiguracaoRota(
 class ItemOrcamento:
     sku: str
     quantidade: Decimal
+    verificar_custo: bool = True
     referencias: tuple[str, ...] = ()
     solicitacoes: tuple[int, ...] = ()
-    unidade: str = ''
-    custo_unitario: Decimal | None = None
-
-    @property
-    def subtotal(self) -> Decimal | None:
-        if self.custo_unitario is None:
-            return None
-        return self.quantidade * self.custo_unitario
+    custo_esperado: Decimal | None = None
 
 
 @dataclass(frozen=True)
 class PlanoOrcamento:
     configuracao: ConfiguracaoRota
     itens: tuple[ItemOrcamento, ...]
-    vendedor_atual: str = ''
-    permitir_gravacao: bool = False
 
     @property
     def total_itens(self) -> int:
@@ -65,43 +55,9 @@ class PlanoOrcamento:
     def total_unidades(self) -> Decimal:
         return sum((item.quantidade for item in self.itens), Decimal(0))
 
-    @property
-    def total_valor(self) -> Decimal | None:
-        if not self.itens or any(i.subtotal is None for i in self.itens):
-            return None
-        return sum((i.subtotal for i in self.itens if i.subtotal is not None), Decimal(0))
 
-    def resumo_conferencia(self) -> str:
-        c = self.configuracao
-        linhas = [
-            f'PLANO DE ORÇAMENTO — {c.nome}',
-            f'Origem: {c.origem_filial} ({c.origem_nome})',
-            f'Cliente: {c.cliente_codigo} ({c.cliente_nome})',
-            f'Mídia: {c.midia_codigo} ({c.midia_nome})',
-            'Custo: Busca custo da última entrada',
-            f'Vendedor: {"preservar atual" if c.preservar_vendedor else "definido pela rota"}'
-            + (f' [{self.vendedor_atual}]' if self.vendedor_atual else ''),
-            f'Gravação automática: {"HABILITADA" if self.permitir_gravacao else "BLOQUEADA (modo conferência)"}',
-            '',
-            'ITENS CONSOLIDADOS:',
-        ]
-        for item in self.itens:
-            qtd = formatar(item.quantidade)
-            custo = f' | Custo: {formatar(item.custo_unitario)}' if item.custo_unitario is not None else ''
-            sub = f' | Subtotal: {formatar(item.subtotal)}' if item.subtotal is not None else ''
-            linhas.append(f'- SKU {item.sku} | Qtd: {qtd}{custo}{sub}')
-        linhas.append('')
-        linhas.append(f'Total de SKUs: {self.total_itens} | Total de unidades: {formatar(self.total_unidades)}')
-        if self.total_valor is not None:
-            linhas.append(f'Total estimado: {formatar(self.total_valor)}')
-        return '\n'.join(linhas)
-
-
-def montar_plano(consolidados, configuracao: ConfiguracaoRota = ROTA_SC_MATRIZ,
-                 *, vendedor_atual: str = '', permitir_gravacao: bool = False) -> PlanoOrcamento:
-    """Valida a lista consolidada da Etapa 1 e gera o plano da Etapa 2."""
-    if permitir_gravacao and configuracao.exigir_confirmacao_humana:
-        raise ValueError('Gravação automática bloqueada: exige confirmação explícita do operador.')
+def montar_plano(consolidados, configuracao: ConfiguracaoRota = ROTA_SC_MATRIZ) -> PlanoOrcamento:
+    """Monta o plano consolidado marcando conferência de custo apenas para itens de NF."""
     itens = []
     vistos = set()
     for linha in consolidados:
@@ -110,30 +66,55 @@ def montar_plano(consolidados, configuracao: ConfiguracaoRota = ROTA_SC_MATRIZ,
             qtd = quantidade(linha.total)
             refs = tuple(linha.referencias)
             sols = tuple(linha.solicitacoes)
+            verificar_custo = bool(refs)
+            custo_esp = linha.ultimo_custo_nf
         elif isinstance(linha, dict):
             sku = validar_sku(linha['sku'])
             qtd = quantidade(linha['quantidade'])
             refs = tuple(linha.get('referencias', ()))
             sols = tuple(linha.get('solicitacoes', ()))
+            if 'verificar_custo' in linha:
+                verificar_custo = bool(linha['verificar_custo'])
+            elif 'referencias' in linha:
+                verificar_custo = bool(refs)
+            else:
+                verificar_custo = True
+            custo_esp = (
+                quantidade(linha['custo_esperado'], casas=6)
+                if linha.get('custo_esperado') is not None
+                else None
+            )
         else:
             raise ValueError('Formato de item consolidado inválido.')
+
         if sku in vistos:
             raise ValueError(f'SKU duplicado na lista de orçamento: {sku}')
         vistos.add(sku)
-        itens.append(ItemOrcamento(sku=sku, quantidade=qtd, referencias=refs, solicitacoes=sols))
+        itens.append(
+            ItemOrcamento(
+                sku=sku,
+                quantidade=qtd,
+                verificar_custo=verificar_custo,
+                referencias=refs,
+                solicitacoes=sols,
+                custo_esperado=custo_esp,
+            )
+        )
+
     if not itens:
-        raise ValueError('Nenhum item consolidado para gerar orçamento.')
+        raise ValueError('Nenhum item para gerar orçamento.')
+
     return PlanoOrcamento(
         configuracao=configuracao,
         itens=tuple(sorted(itens, key=lambda i: i.sku)),
-        vendedor_atual=vendedor_atual.strip(),
-        permitir_gravacao=permitir_gravacao,
     )
 
 
-def conferir_cabecalho_orcamento(cliente_lido: str, midia_lida: str,
-                                 configuracao: ConfiguracaoRota = ROTA_SC_MATRIZ) -> tuple[bool, tuple[str, ...]]:
-    """Valida se a tela aberta no Vendas remoto bate com a rota antes de prosseguir."""
+def conferir_cabecalho_orcamento(
+    cliente_lido: str,
+    midia_lida: str,
+    configuracao: ConfiguracaoRota = ROTA_SC_MATRIZ,
+) -> tuple[bool, tuple[str, ...]]:
     pendencias = []
     cod_cliente = re.search(r'\b(\d+)\b', cliente_lido or '')
     if not cod_cliente or cod_cliente[1].lstrip('0') != configuracao.cliente_codigo.lstrip('0'):
@@ -144,11 +125,17 @@ def conferir_cabecalho_orcamento(cliente_lido: str, midia_lida: str,
     return not pendencias, tuple(pendencias)
 
 
-def conferir_itens_tela(plano: PlanoOrcamento, itens_lidos) -> tuple[bool, tuple[str, ...]]:
-    """Compara os itens relidos da tela com o plano e exige custo unitário positivo."""
+def conferir_itens_tela(
+    plano: PlanoOrcamento,
+    itens_lidos,
+    *,
+    tolerancia_custo: Decimal = Decimal('0.01'),
+) -> tuple[bool, tuple[str, ...]]:
+    """Confere SKU e quantidade de tudo; coerência de custo/subtotal apenas para itens de NF."""
     pendencias = []
-    esperados = {item.sku: item.quantidade for item in plano.itens}
+    esperados = {item.sku: item for item in plano.itens}
     lidos = {}
+
     for linha in itens_lidos or ():
         try:
             sku = validar_sku(linha['sku'])
@@ -159,21 +146,42 @@ def conferir_itens_tela(plano: PlanoOrcamento, itens_lidos) -> tuple[bool, tuple
         if sku in lidos:
             pendencias.append(f'SKU {sku} duplicado na tela do orçamento.')
             continue
-        lidos[sku] = qtd
-        custo = linha.get('custo_unitario')
-        try:
-            if custo is None or quantidade(custo) <= 0:
-                pendencias.append(f'SKU {sku} sem custo da última entrada confirmado.')
-        except ValueError:
-            pendencias.append(f'SKU {sku} com custo inválido: {custo!r}.')
+        lidos[sku] = (qtd, linha.get('custo_unitario'), linha.get('subtotal'))
 
-    for sku, qtd_esperada in esperados.items():
+    for sku, item in esperados.items():
         if sku not in lidos:
             pendencias.append(f'SKU {sku} ausente na tela do orçamento.')
-        elif lidos[sku] != qtd_esperada:
+            continue
+        qtd_lida, custo_lido, subtotal_lido = lidos[sku]
+        if qtd_lida != item.quantidade:
             pendencias.append(
-                f'SKU {sku} com quantidade divergente: esperado {formatar(qtd_esperada)}, lido {formatar(lidos[sku])}.'
+                f'SKU {sku} com quantidade divergente: esperado {formatar(item.quantidade)}, lido {formatar(qtd_lida)}.'
             )
+        if item.verificar_custo:
+            try:
+                custo_val = quantidade(custo_lido, casas=6) if custo_lido is not None else None
+            except ValueError:
+                custo_val = None
+            if custo_val is None or custo_val <= 0:
+                pendencias.append(f'SKU {sku} (NF) sem último custo válido após busca no INTERSIG.')
+                continue
+            if item.custo_esperado is not None and abs(custo_val - item.custo_esperado) > tolerancia_custo:
+                pendencias.append(
+                    f'SKU {sku} (NF) com custo incoerente com a NF: esperado {formatar(item.custo_esperado)}, '
+                    f'orçamento {formatar(custo_val)}.'
+                )
+            if subtotal_lido is not None:
+                try:
+                    sub_val = quantidade(subtotal_lido, casas=4)
+                    sub_esp = (qtd_lida * custo_val).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+                    if abs(sub_val - sub_esp) > Decimal('0.01'):
+                        pendencias.append(
+                            f'SKU {sku} (NF) com subtotal incoerente: esperado {formatar(sub_esp)}, '
+                            f'lido {formatar(sub_val)}.'
+                        )
+                except ValueError:
+                    pendencias.append(f'SKU {sku} (NF) com subtotal ilegível: {subtotal_lido!r}.')
+
     for sku in lidos:
         if sku not in esperados:
             pendencias.append(f'SKU inesperado na tela do orçamento: {sku}.')
@@ -181,13 +189,19 @@ def conferir_itens_tela(plano: PlanoOrcamento, itens_lidos) -> tuple[bool, tuple
     return not pendencias, tuple(pendencias)
 
 
-def preparar_orcamento(driver, plano: PlanoOrcamento, *,
-                       progresso=lambda _: None,
-                       interrompido=lambda: False) -> dict:
-    """Executa a sequência da Etapa 2 via um adaptador (driver) do Vendas remoto."""
+def gerar_orcamento(
+    driver,
+    plano: PlanoOrcamento,
+    *,
+    gravar: bool = True,
+    tolerancia_custo: Decimal = Decimal('0.01'),
+    progresso=lambda _: None,
+    interrompido=lambda: False,
+) -> dict:
+    """Abre o orçamento, preenche, aciona o botão de último custo do INTERSIG, confere e grava."""
     def checar_parada():
         if interrompido():
-            raise ValueError('Preparação do orçamento interrompida pelo operador.')
+            raise ValueError('Orçamento interrompido pelo operador.')
 
     c = plano.configuracao
     checar_parada()
@@ -213,23 +227,35 @@ def preparar_orcamento(driver, plano: PlanoOrcamento, *,
     driver.garantir_midia(c.midia_codigo)
 
     checar_parada()
-    progresso('Executando Busca custo da última entrada…')
+    progresso('Acionando Busca custo da última entrada no INTERSIG…')
     driver.buscar_custo_ultima_entrada()
 
     checar_parada()
-    progresso('Lendo resumo na tela para conferência…')
+    progresso('Verificando automaticamente se o orçamento ficou coerente com as NFs…')
     resumo = driver.ler_resumo_tela() or {}
     ok_cab, pend_cab = conferir_cabecalho_orcamento(
         resumo.get('cliente', ''), resumo.get('midia', ''), c
     )
-    ok_itens, pend_itens = conferir_itens_tela(plano, resumo.get('itens'))
+    ok_itens, pend_itens = conferir_itens_tela(
+        plano, resumo.get('itens'), tolerancia_custo=tolerancia_custo
+    )
     pendencias = pend_cab + pend_itens
+    conferido = ok_cab and ok_itens
+
+    numero_orcamento = ''
+    gravado = False
+    if gravar and conferido:
+        checar_parada()
+        progresso('Tudo coerente. Gravando orçamento no INTERSIG…')
+        numero_orcamento = str(driver.gravar_orcamento() or '').strip()
+        gravado = True
 
     return {
+        'numero': numero_orcamento,
         'vendedor_preservado': vendedor,
         'itens_enviados': plano.total_itens,
         'resumo_tela': resumo,
-        'conferido': ok_cab and ok_itens,
+        'conferido': conferido,
         'pendencias': pendencias,
-        'gravado': False,
+        'gravado': gravado,
     }

@@ -17,10 +17,10 @@ def validar_sku(sku):
     return sku
 
 
-def quantidade(valor, permitir_zero=False):
+def quantidade(valor, permitir_zero=False, casas=4):
     texto = str(valor).strip().replace(',', '.')
-    if not re.fullmatch(r'[0-9]+(?:\.[0-9]{1,4})?', texto):
-        raise ValueError('Informe uma quantidade válida, com até quatro casas decimais.')
+    if not re.fullmatch(rf'[0-9]+(?:\.[0-9]{{1,{casas}}})?', texto):
+        raise ValueError(f'Informe uma quantidade válida, com até {casas} casas decimais.')
     try:
         numero = Decimal(texto)
     except InvalidOperation as erro:
@@ -49,6 +49,7 @@ class CompraConfirmada:
     sku: str
     recebido: Decimal
     referencia: str
+    custo_unitario: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -58,15 +59,20 @@ class Consolidado:
     manual: Decimal
     referencias: tuple[str, ...]
     solicitacoes: tuple[int, ...]
+    custos_nf: tuple[Decimal, ...] = ()
 
     @property
     def total(self):
         return self.recebido + self.manual
 
+    @property
+    def ultimo_custo_nf(self):
+        return self.custos_nf[-1] if self.custos_nf else None
+
 
 def consolidar(compras, solicitacoes):
     """Cada compra deve identificar um item de origem já conferido no Vendas."""
-    valores = defaultdict(lambda: [Decimal(0), Decimal(0), [], []])
+    valores = defaultdict(lambda: [Decimal(0), Decimal(0), [], [], []])
     vistos = set()
     for compra in compras:
         sku = validar_sku(compra.sku)
@@ -78,6 +84,8 @@ def consolidar(compras, solicitacoes):
         linha = valores[sku]
         linha[0] += recebido
         linha[2].append(referencia)
+        if compra.custo_unitario is not None:
+            linha[4].append(quantidade(compra.custo_unitario, casas=6))
     ids = set()
     for pedido in solicitacoes:
         sku = validar_sku(pedido.sku)
@@ -87,8 +95,8 @@ def consolidar(compras, solicitacoes):
         linha = valores[sku]
         linha[1] += quantidade(pedido.quantidade)
         linha[3].append(pedido.id)
-    return [Consolidado(sku, recebido, manual, tuple(refs), tuple(pedidos))
-            for sku, (recebido, manual, refs, pedidos) in sorted(valores.items())]
+    return [Consolidado(sku, recebido, manual, tuple(refs), tuple(pedidos), tuple(custos))
+            for sku, (recebido, manual, refs, pedidos, custos) in sorted(valores.items())]
 
 
 class Solicitacoes:
