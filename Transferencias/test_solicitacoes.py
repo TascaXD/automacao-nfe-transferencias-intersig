@@ -91,6 +91,54 @@ class TestSolicitacoes(unittest.TestCase):
                          ('00123', '0', '2', '2'))
         self.assertEqual(len(self.banco.list()), 1)
 
+    def test_lotes_arquivar_restaurar_e_excluir(self):
+        id1 = self.banco.add('44946', '1')
+        id2 = self.banco.add('47854', '3')
+        lote_id = self.banco.arquivar_em_lote([id1, id2], numero_orcamento='1984041', periodo='01/12/2026 a 23/12/2026')
+        self.assertIsNotNone(lote_id)
+        # Após arquivar, não entra mais nos pendentes
+        self.assertEqual(self.banco.list(), [])
+        # Mas aparece agrupado nos lotes
+        lotes = self.banco.listar_lotes()
+        self.assertEqual(len(lotes), 1)
+        self.assertEqual(lotes[0].numero_orcamento, '1984041')
+        self.assertEqual([i.sku for i in lotes[0].itens], ['44946', '47854'])
+
+        # Restaurar devolve os SKUs para pendentes e remove o lote
+        self.banco.restaurar_lote(lote_id)
+        self.assertEqual(self.banco.listar_lotes(), [])
+        self.assertEqual([i.sku for i in self.banco.list()], ['44946', '47854'])
+
+        # Re-arquivar e excluir definitivamente
+        lote_id2 = self.banco.arquivar_em_lote([id1, id2], numero_orcamento='1984042')
+        self.banco.excluir_lote(lote_id2)
+        self.assertEqual(self.banco.listar_lotes(), [])
+        self.assertEqual(self.banco.list(), [])
+
+    def test_migracao_banco_antigo_sem_lote_id(self):
+        import sqlite3
+        from contextlib import closing
+        antigo = Path(self.temp.name) / 'antigo.sqlite3'
+        with closing(sqlite3.connect(antigo)) as db, db:
+            db.execute('''CREATE TABLE solicitacoes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sku TEXT NOT NULL,
+                quantidade TEXT NOT NULL,
+                observacao TEXT NOT NULL,
+                data TEXT NOT NULL
+            )''')
+            db.execute(
+                'INSERT INTO solicitacoes (sku, quantidade, observacao, data) VALUES (?, ?, ?, ?)',
+                ('54527', '6', '', '2026-12-22'),
+            )
+        repo = Solicitacoes(antigo)
+        pendentes = repo.list()
+        self.assertEqual([p.sku for p in pendentes], ['54527'])
+        lote_id = repo.arquivar_em_lote([pendentes[0].id], numero_orcamento='123')
+        self.assertEqual(repo.list(), [])
+        self.assertEqual(len(repo.listar_lotes()), 1)
+        self.assertEqual(repo.listar_lotes()[0].id, lote_id)
+
 
 if __name__ == '__main__':
     unittest.main()

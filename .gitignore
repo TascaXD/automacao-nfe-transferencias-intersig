@@ -1,0 +1,20 @@
+# Segredos e credenciais
+config_local.json
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+
+# Dados locais e arquivos fiscais
+*.xml
+*.pdf
+Transferencias/RETOMADA.md
+
+# Temporarios e cache
+__pycache__/
+*.pyc
+.venv/
+*.log
+*.tmp

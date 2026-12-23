@@ -85,6 +85,14 @@ class TesteDetalhes(unittest.TestCase):
         self.assertTrue(leitura.completo)
         self.assertEqual(leitura.itens[0].quantidade,Decimal('1.0000'))
 
+    def test_f4_valor_monetario_exige_virgula(self):
+        self.f4()
+        self.dados[0,235,1260,605].append(palavra('298300', 580, 10))
+        self.dados[0,235,1260,605].append(palavra('1.491,50', 670, 10))
+        leitura = ler_f4(Imagem(), '1234')
+        self.assertIsNone(leitura.itens[0].valor_unitario)
+        self.assertEqual(leitura.itens[0].total, Decimal('1491.50'))
+
     def test_compra_confere_colunas_e_as_duas_observacoes(self):
         self.dados[0,0,820,32] = [palavra('INTERSIG Vendas - FILIAL SC - Pedidos de Compra')]
         self.dados[1100,614,1287,638] = [palavra('Qtde: 1 -')]

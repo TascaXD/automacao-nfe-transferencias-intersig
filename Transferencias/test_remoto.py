@@ -112,3 +112,61 @@ class TesteGrade(unittest.TestCase):
             self.assertIn('Amostra para revisão de F7', texto)
         with self.assertRaisesRegex(ValueError, 'não autorizada'):
             self.app.amostra_aba('01/12/2026', '15/12/2026', 10, '123', 'F9')
+
+    def test_clicar_envia_postmessage_sem_mover_cursor(self):
+        from types import SimpleNamespace
+
+        self.app.h = 10
+        self.app.tamanho_capturado = (1301, 769)
+        self.app.verificar = lambda *args: None
+        mensagens = []
+        fake_u = SimpleNamespace(
+            PostMessageW=lambda h, msg, wp, lp: (mensagens.append((h, msg, wp, lp)), 1)[1],
+        )
+        rect = SimpleNamespace(left=100, top=50, right=1401, bottom=819)
+        with patch('remoto.c.u', fake_u), patch('remoto.c.rect', return_value=rect), \
+             patch('remoto.time.sleep', return_value=None):
+            self.app.clicar(25, 35)
+        lp = (35 << 16) | 25
+        self.assertEqual(mensagens, [
+            (10, 0x0201, 0x0001, lp),
+            (10, 0x0202, 0, lp),
+        ])
+
+        with patch('remoto.c.u', fake_u), patch('remoto.c.rect', return_value=rect), \
+             patch('remoto.time.sleep', return_value=None):
+            with self.assertRaisesRegex(ValueError, 'fora da janela'):
+                self.app.clicar(1400, 35)
+
+    def test_verificar_aguarda_janela_transitoria_e_diagnostica_dialogo_persistente(self):
+        from types import SimpleNamespace
+
+        self.app.h = 10
+        self.app.pid = 777
+        self.app.parar = False
+        rect_principal = SimpleNamespace(left=0, top=0, right=1301, bottom=769)
+        rect_dialogo = SimpleNamespace(left=100, top=100, right=400, bottom=220)
+        fake_u = SimpleNamespace(
+            IsWindowVisible=lambda h: True,
+            IsIconic=lambda h: False,
+        )
+
+        def fake_info(h):
+            return ('RAIL_WINDOW', 'INTERSIG Vendas (Client/Server)') if h == 10 else ('RAIL_WINDOW', 'Aviso do sistema')
+
+        def fake_rect(h):
+            return rect_principal if h == 10 else rect_dialogo
+
+        sequencia_outras = [[99], []]
+        self.app.outras = lambda: sequencia_outras.pop(0) if sequencia_outras else []
+        with patch('remoto.c.u', fake_u), patch('remoto.c.pid', return_value=777), \
+             patch('remoto.c.info', side_effect=fake_info), patch('remoto.c.rect', side_effect=fake_rect), \
+             patch('remoto.time.sleep', return_value=None):
+            self.app.verificar(self.app.h)
+
+        self.app.outras = lambda: [99]
+        with patch('remoto.c.u', fake_u), patch('remoto.c.pid', return_value=777), \
+             patch('remoto.c.info', side_effect=fake_info), patch('remoto.c.rect', side_effect=fake_rect), \
+             patch('remoto.time.sleep', return_value=None):
+            with self.assertRaisesRegex(ValueError, r'Sessão mudou ou há diálogo aberto: Aviso do sistema \(300x120\)\.'):
+                self.app.verificar(self.app.h)

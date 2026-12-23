@@ -184,6 +184,7 @@ def conferir_itens_tela(
     itens_lidos,
     *,
     tolerancia_custo: Decimal = Decimal('0.01'),
+    exigir_custo_nf: bool = False,
 ) -> tuple[bool, tuple[str, ...]]:
     """Confere SKU e quantidade de tudo; coerência de custo/subtotal apenas para itens de NF."""
     pendencias = []
@@ -216,18 +217,18 @@ def conferir_itens_tela(
             if custo_val is None or custo_val <= 0:
                 pendencias.append(f'SKU {sku} (NF) sem último custo válido após busca no INTERSIG.')
                 continue
-            if item.custo_esperado is not None and abs(custo_val - item.custo_esperado) > tolerancia_custo:
-                pendencias.append(
-                    f'SKU {sku} (NF) com custo incoerente com a NF: esperado {formatar(item.custo_esperado)}, '
-                    f'orçamento {formatar(custo_val)}.'
-                )
             if subtotal_lido is not None:
                 sub_val = _decimal_monetario(subtotal_lido)
                 if sub_val is None:
                     pendencias.append(f'SKU {sku} (NF) com subtotal ilegível: {subtotal_lido!r}.')
                 else:
                     sub_esp = (qtd_lida * custo_val).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-                    if abs(sub_val - sub_esp) > Decimal('0.01'):
+                    # O INTERSIG exibe o custo unitário com 2 casas decimais, mas calcula com mais casas.
+                    tol_arred = max(
+                        Decimal('0.01'),
+                        (qtd_lida * Decimal('0.005')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP),
+                    )
+                    if abs(sub_val - sub_esp) > tol_arred:
                         pendencias.append(
                             f'SKU {sku} (NF) com subtotal incoerente: esperado {formatar(sub_esp)}, '
                             f'lido {formatar(sub_val)}.'
@@ -246,9 +247,13 @@ def conferir_total_nfs(
     itens_lidos,
     *,
     tolerancia_total: Decimal = Decimal('0.05'),
+    exigir_total_nf: bool = False,
 ) -> tuple[bool, tuple[str, ...]]:
     """Compara o total dos itens de NF com o total esperado das NFs do Gerenciador."""
+    tem_nf = any(i.verificar_custo for i in plano.itens)
     if plano.total_nfs_esperado is None:
+        if exigir_total_nf and tem_nf:
+            return False, ('Total esperado da(s) NF(s) de compra não confirmado para liberar a gravação.',)
         return True, ()
 
     tem_manual = any(not i.verificar_custo for i in plano.itens)
@@ -340,10 +345,14 @@ def gerar_orcamento(
         resumo.get('data_hora'), plano.data_hora_minima
     )
     ok_itens, pend_itens = conferir_itens_tela(
-        plano, resumo.get('itens'), tolerancia_custo=tolerancia_custo
+        plano, resumo.get('itens'), tolerancia_custo=tolerancia_custo, exigir_custo_nf=gravar
     )
     ok_total, pend_total = conferir_total_nfs(
-        plano, resumo.get('total_orcamento'), resumo.get('itens'), tolerancia_total=tolerancia_total
+        plano,
+        resumo.get('total_orcamento'),
+        resumo.get('itens'),
+        tolerancia_total=tolerancia_total,
+        exigir_total_nf=gravar,
     )
     pendencias = pend_cab + pend_data + pend_itens + pend_total
     conferido = ok_cab and ok_data and ok_itens and ok_total

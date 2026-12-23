@@ -1,0 +1,5 @@
+# Orquestrador — intersig
+Resumo histórico dos chats arquiváveis. Conferir Git e repasse específico antes de retomar. Sem execução pendente autorizada.
+Base 350bb53. Transferências e Seriais aqui. Consultar Transferencias/RETOMADA.md e procedimentos atuais. NF 5265 foi exceção pontual, não padrão. Verificar linhas verdes/roxas e saídas antes de decidir. Última análise somente leitura sinalizou SKU 6854, revalidar antes de agir.
+Seriais nível 2 é proposta, não implementação confirmada. OCR em todos os quadros de vídeo contínuo, localizar texto por posição perto de S/N, SN ou Serial, sem decodificar barras. Ambiguidades exigem revisão com recorte. Aceite: 10 seriais exatos na ordem, zero erros aceitos automaticamente.
+Compras e QA de Compras pertencem a Documents/Codex/ConferenciaIntersig. Ler ia/conferencia-v32 e ia/qa-conferencia nessa raiz. Relato antigo ab65f1d corrigiu carregamento antecipado, teste simulado não comprovou XML ao vivo. Conferir v32 atual, F7 real, Vendas/TS e regressões de catálogo antes de retestar. Não misturar repositórios.

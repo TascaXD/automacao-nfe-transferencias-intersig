@@ -7,6 +7,7 @@ legível não prova que todos os registros estão visíveis.
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 import re
+from collections import Counter
 from PIL import Image, ImageOps
 
 import captura as c
@@ -72,9 +73,11 @@ def _campo(linha, inicio, fim):
                     if inicio <= (w['x'] + w['width'] / 2) / 2 < fim).strip()
 
 
-def _valor_monetario(texto):
+def _valor_monetario(texto, *, exigir_virgula=False):
     limpo = (texto or '').strip().replace('R$', '').replace(' ', '')
     if not limpo:
+        return None
+    if exigir_virgula and ',' not in limpo:
         return None
     if not re.fullmatch(r'(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d{1,4})?', limpo):
         return None
@@ -95,13 +98,13 @@ def _colunas_f4(imagem):
         'total': (650, 740),
     }
     try:
-        palavras = c.words(imagem.crop(Layout.de(imagem).caixa((0, 210, 1260, 245), horizontal='estender', vertical='topo')))
+        palavras = c.words(imagem.crop(Layout.de(imagem).caixa((0, 210, 1260, 235), horizontal='estender', vertical='topo')))
     except Exception:
         return padrao
 
     encontradas = []
     for w in palavras:
-        t = normalizar(w['text'])
+        t = normalizar(w['text']).strip('"|')
         x = w['x'] / 2
         if t == 'ITEM':
             encontradas.append(('item', x))
@@ -124,11 +127,11 @@ def _colunas_f4(imagem):
     for idx, (nome, x) in enumerate(encontradas):
         if nome.startswith('_sep_'):
             continue
-        inicio = max(0, x - 10)
+        inicio = max(0, x - 3)
         fim = 1260
         for prox_nome, prox_x in encontradas[idx + 1:]:
             if prox_x > x + 15:
-                fim = prox_x - 4
+                fim = prox_x - 3
                 break
         faixas[nome] = (inicio, fim)
     return faixas
@@ -185,7 +188,7 @@ def _fornecedor(imagem):
 
 
 def codigo_fornecedor(texto):
-    m = re.match(r'\s*(\d+)\s*(?:/|$)', texto or '')
+    m = re.match(r'\s*(\d{2,7})\s*(?:[/|\-]|$|\s+[A-Z])', (texto or '').strip(), re.I)
     return m[1] if m else ''
 
 
@@ -220,20 +223,53 @@ def _quantidade(texto):
     return valor if valor > 0 else None
 
 
-def _quantidade_celula(imagem, linha, texto):
-    # No layout real, a quantidade com quatro casas foi lida como dois
-    # números separados por espaço. Tentar a célula inteira sem arredondar
-    # ou inserir vírgula; só aceitar resultado com separador efetivamente lido.
-    if not re.fullmatch(r'\d+\s+\d{1,4}', texto):
-        return None
-    y = Layout.de(imagem).topo(235) + round(sum((w['y'] + w['h']/2)/2 for w in linha) / len(linha))
-    caixa = Layout.de(imagem).caixa((500, y-10, 560, y+10), vertical='real')
-    individual = _texto(imagem, caixa)
+def _reler_celula(imagem, linha, faixa, interpretar):
+    l = Layout.de(imagem)
+    y = l.topo(235) + round(sum((w['y'] + w['h'] / 2) / 2 for w in linha) / len(linha))
+    x1, x2 = map(int, faixa)
+    recorte = imagem.crop(l.caixa((x1 + 2, y - 7, x2 - 1, y + 6), vertical='real'))
+    cinza = recorte.convert('L')
+    votos = Counter()
+    for variante in (recorte, ImageOps.autocontrast(cinza), cinza.point(lambda p: 255 if p > 170 else 0)):
+        grande = ImageOps.expand(variante.resize((variante.width * 3, variante.height * 3)), 12, 'white')
+        texto = ' '.join(w['text'] for w in c.words(grande)).strip()
+        valor = interpretar(texto)
+        if valor is not None:
+            votos[valor] += 1
+    if len(votos) == 1 and next(iter(votos.values())) >= 2:
+        return next(iter(votos))
+    return None
+
+
+def _quantidade_celula(imagem, linha, texto, faixa_qtd=(500, 560)):
+    """Re-lê a célula de quantidade usando a faixa real descoberta pelo cabeçalho."""
+    if isinstance(imagem, Image.Image):
+        valor = _reler_celula(imagem, linha, faixa_qtd, lambda t: _quantidade(t) if ',' in t else None)
+        if valor is not None and (not texto or re.sub(r'\D', '', texto) == re.sub(r'\D', '', format(valor, 'f'))):
+            return valor
+    if not isinstance(imagem, Image.Image):
+        if not re.fullmatch(r'\d+\s+\d{1,4}', texto):
+            return None
+        x1, x2 = 500, 560
+    else:
+        x1, x2 = int(faixa_qtd[0]), int(faixa_qtd[1])
+    l = Layout.de(imagem)
+    y = l.topo(235) + round(sum((w['y'] + w['h'] / 2) / 2 for w in linha) / len(linha))
+    caixa = l.caixa((x1, y - 10, x2, y + 10), vertical='real')
+    individual = _texto(imagem, caixa).strip()
     if ',' not in individual and isinstance(imagem, Image.Image):
-        recorte = imagem.crop(Layout.de(imagem).caixa((500, y-12, 558, y+6), vertical='real'))
-        grande = ImageOps.expand(recorte.resize((recorte.width*4, recorte.height*4)), 12, 'white')
-        individual = ' '.join(w['text'] for w in c.words(grande))
-    if ',' not in individual or re.sub(r'\D', '', individual) != re.sub(r'\D', '', texto):
+        recorte = imagem.crop(l.caixa((x1, y - 12, x2, y + 8), vertical='real'))
+        for variante in (recorte, ImageOps.autocontrast(recorte.convert('L'))):
+            grande = ImageOps.expand(variante.resize((variante.width * 4, variante.height * 4)), 12, 'white')
+            tentativa = ' '.join(w['text'] for w in c.words(grande)).strip()
+            if ',' in tentativa:
+                individual = tentativa
+                break
+    if ',' not in individual:
+        return None
+    digitos_linha = re.sub(r'\D', '', texto)
+    digitos_celula = re.sub(r'\D', '', individual)
+    if digitos_linha and digitos_celula != digitos_linha:
         return None
     return _quantidade(individual)
 
@@ -255,6 +291,8 @@ def ler_f4(imagem, faturamento, *, total_esperado=None):
         # Linhas de descrição adicionais não são itens por si sós.
         if not item and not sku:
             continue
+        if not sku.isdecimal() and isinstance(imagem, Image.Image):
+            sku = _reler_celula(imagem, linha, faixas['codigo'], lambda t: t if t.isdecimal() else None) or sku
         if not item.isdecimal() or not sku.isdecimal():
             pendencias.append('Linha de produto com item ou SKU ilegível.')
             continue
@@ -265,11 +303,22 @@ def ler_f4(imagem, faturamento, *, total_esperado=None):
         vistos.add(sequencia)
         valor = _quantidade(qtd)
         if valor is None:
-            valor = _quantidade_celula(imagem, linha, qtd)
+            valor = _quantidade_celula(imagem, linha, qtd, faixas['quantidade'])
         if valor is None:
             pendencias.append('Quantidade de item ilegível; SKU disponível para revisão.')
-        val_unit = _valor_monetario(val_unit_txt)
-        total_item = _valor_monetario(total_txt)
+        val_unit = _valor_monetario(val_unit_txt, exigir_virgula=True)
+        total_item = _valor_monetario(total_txt, exigir_virgula=True)
+        if isinstance(imagem, Image.Image):
+            if val_unit is None:
+                val_unit = _reler_celula(
+                    imagem, linha, faixas['valor_unitario'],
+                    lambda t: _valor_monetario(t, exigir_virgula=True),
+                )
+            if total_item is None:
+                total_item = _reler_celula(
+                    imagem, linha, faixas['total'],
+                    lambda t: _valor_monetario(t, exigir_virgula=True),
+                )
         itens.append(ItemF4(
             numero_faturamento(faturamento),
             str(sequencia),
@@ -317,22 +366,25 @@ def ler_f8(imagem, faturamento, *, total_esperado=None):
             continue
         pedidos.append(codigo)
     fim_visivel = _fim_grade(imagem, linhas)
-    # A linha selecionada laranja do RemoteApp pode sumir no OCR geral.
+    # A linha selecionada laranja do RemoteApp pode sumir ou gerar ruído no OCR geral.
     # Conferir o campo Código isolado, com dois limiares, e garantir que
     # toda a área após a primeira linha esteja visualmente vazia.
-    if not linhas and isinstance(imagem, Image.Image):
+    if not pedidos and isinstance(imagem, Image.Image):
         fundo = imagem.crop(Layout.de(imagem).caixa((25, 254, 1273, 649), horizontal='estender', vertical='estender')).convert('L')
         if fundo.getextrema()[0] >= 245:
             recorte = imagem.crop(Layout.de(imagem).caixa((26, 239, 99, 252))).getchannel('R')
             if total_esperado is None and recorte.getextrema()[0] < 130:
                 total_esperado = 1
-            leituras = []
-            for limiar in (180, 210):
+            leituras = Counter()
+            for limiar in (170, 180, 210):
                 alto = recorte.point(lambda pixel: 255 if pixel > limiar else 0)
-                alto = ImageOps.expand(alto.resize((alto.width*4, alto.height*4)), 20, 'white')
-                leituras.append(' '.join(w['text'] for w in c.words(alto)))
-            if leituras[0] == leituras[1] and re.fullmatch(r'\d{3,9}', leituras[0]):
-                pedidos.append(leituras[0])
+                alto = ImageOps.expand(alto.resize((alto.width * 4, alto.height * 4)), 12, 'white')
+                texto = ' '.join(w['text'] for w in c.words(alto))
+                if re.fullmatch(r'\d{3,9}', texto):
+                    leituras[texto] += 1
+            if len(leituras) == 1 and next(iter(leituras.values())) >= 2:
+                pedidos.append(next(iter(leituras)))
+                pendencias = [p for p in pendencias if p != 'Linha do pedido com código ou data ilegível.']
                 fim_visivel = True
     if not pedidos and not (fim_visivel and not linhas):
         pendencias.append('Nenhum pedido vinculado legível.')

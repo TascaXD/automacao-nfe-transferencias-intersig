@@ -4,6 +4,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, date
+from decimal import Decimal
 from PIL import ImageOps
 import captura as c
 from remoto import exigir, ler, cor_indicativa, numero_faturamento, faturamento_detalhe
@@ -21,6 +22,7 @@ class RegistroGrade:
     fornecedor: str | None = None
     pedido_f2: str = ''
     observacao_marco: str = ''
+    total_fatura: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -29,6 +31,9 @@ class ResultadoVarredura:
     candidatos: tuple[RegistroGrade, ...]
     pendencias: tuple[str, ...]
     saidas: tuple[RegistroGrade, ...] = ()
+    detalhes_f8: tuple = ()
+    detalhes_f4: tuple = ()
+    erros_detalhes: tuple = ()
 
 
 def _linhas_visiveis(a):
@@ -96,11 +101,17 @@ def _variantes_data(foco, incluir_base=True):
 
 def dia_grade(a, y):
     datas = Counter()
-    foco = a.crop(Layout.de(a).caixa((225, max(Layout.de(a).topo(229), y - 11), 320, y + 11), vertical='real'))
+    # linha_ativa usa a borda inferior da seleção; o texto fica alguns
+    # pixels acima do centro nominal. Excluir a borda da próxima linha.
+    foco = a.crop(Layout.de(a).caixa((230, max(Layout.de(a).topo(229), y - 11), 320, y + 7), vertical='real'))
     _acumular_datas(datas, _variantes_data(foco, incluir_base=True))
     data = _consenso_data(datas)
     if data is None and len(datas) < 2:
-        recorte = a.crop(Layout.de(a).caixa((230, max(Layout.de(a).topo(229), y - 10), 320, y + 10), vertical='real'))
+        recorte = a.crop(Layout.de(a).caixa((235, max(Layout.de(a).topo(229), y - 11), 320, y + 7), vertical='real'))
+        _acumular_datas(datas, _variantes_data(recorte, incluir_base=False))
+        data = _consenso_data(datas)
+    if data is None and len(datas) < 2:
+        recorte = a.crop(Layout.de(a).caixa((230, max(Layout.de(a).topo(229), y - 9), 320, y + 9), vertical='real'))
         _acumular_datas(datas, _variantes_data(recorte, incluir_base=False))
         data = _consenso_data(datas)
     if data is not None:
@@ -130,6 +141,37 @@ def faturamento_grade(a, y):
     return next(iter(votos)) if len(votos) == 1 and next(iter(votos.values())) >= 2 else ''
 
 
+def total_fatura_grade(a, y):
+    """Lê a coluna Total Fatura da grade (total com impostos da NF de compra) por consenso."""
+    l = Layout.de(a)
+    recorte = a.crop(l.caixa((1000, max(l.topo(229), y - 10), 1094, y + 7), horizontal='direita', vertical='real'))
+    cinza = recorte.convert('L')
+    variantes = (
+        recorte,
+        ImageOps.autocontrast(cinza),
+        ImageOps.autocontrast(recorte.getchannel('R')),
+        cinza.point(lambda p: 255 if p > 160 else 0),
+    )
+    votos = Counter()
+    for im in variantes:
+        ampliado = ImageOps.expand(im.resize((im.width * 3, im.height * 3)), 12, 'white')
+        texto = ler(ampliado).replace(' ', '')
+        # Tolera apenas ruído de cursor/borda fora dos dígitos principais.
+        m = re.search(r'(\d{1,3}(?:\.\d{3})*,\d{2}|\d+,\d{2})', texto)
+        if m:
+            try:
+                valor = Decimal(m[1].replace('.', '').replace(',', '.'))
+            except Exception:
+                continue
+            if valor > 0:
+                votos[valor] += 1
+    if votos:
+        valor, n = votos.most_common(1)[0]
+        if n >= 2 and all(outro_n < 2 for outro, outro_n in votos.items() if outro != valor):
+            return valor
+    return None
+
+
 def pedido_f2(a):
     texto = normalizar(ler(a, Layout.de(a).caixa((0, 635, 1295, 700), horizontal='estender', vertical='baixo')))
     match = re.search(r'\bCONTRATO\s*/\s*PEDIDO\s*:\s*(\d{3,9})\b', texto)
@@ -145,6 +187,9 @@ class Varredura:
         self.posicao = None
         self.movimentos_vistos = {}
         self.faturamentos_confirmados = {}
+        self.imagens_f8 = {}
+        self.imagens_f4 = {}
+        self.erros_detalhes = {}
         self.vendedores = {'LUCAS SC', 'SUSANA'} | {normalizar(x) for x in vendedores_confirmados if x and x.strip()}
 
     def conferir(self, a):
@@ -176,17 +221,24 @@ class Varredura:
                 a = self.app.tela()
                 self.conferir(a)
         self.posicao = None
+        if hasattr(self.app, 'ativar'):
+            self.app.ativar()
         a = self.app.tela()
-        self.app.clicar(Layout.de(a).esquerda(80), Layout.de(a).topo(240))
-        a = self.app.tela()
-        self.conferir(a)
-        for _ in range(5):
-            if linha_ativa(a) == Layout.de(a).topo(240):
-                break
-            time.sleep(0.3)
+        l = Layout.de(a)
+        topo_y = l.topo(240)
+        for _ in range(2):
+            self.app.clicar(l.esquerda(80), topo_y)
             a = self.app.tela()
             self.conferir(a)
-        exigir(linha_ativa(a) == Layout.de(a).topo(240), 'Foco da grade não confirmado antes de voltar ao início.')
+            for _ in range(4):
+                if linha_ativa(a) == topo_y:
+                    break
+                time.sleep(0.3)
+                a = self.app.tela()
+                self.conferir(a)
+            if linha_ativa(a) == topo_y:
+                break
+        exigir(linha_ativa(a) == topo_y, 'Foco da grade não confirmado antes de voltar ao início.')
         self.app.tecla(36)
         a = self.app.tela()
         self.conferir(a)
@@ -208,56 +260,133 @@ class Varredura:
         if indice >= vis:
             anterior = codigo_f2(a)
             exigir(linha_ativa(a) == y, 'Linha de avanço não permaneceu selecionada.')
-            self.app.tecla(40)
-            a = self.app.tela()
-            self.conferir(a)
-            for _ in range(7):
-                if codigo_f2(a) != anterior and linha_ativa(a) == y:
-                    break
-                time.sleep(0.3)
-                a = self.app.tela()
-                self.conferir(a)
-            exigir(codigo_f2(a) != anterior and linha_ativa(a) == y, 'Seta de avanço não confirmou um novo movimento na linha esperada.')
-        else:
+            # Voltar de F7/F8/F4 pode deixar o foco no filtro Empresa,
+            # embora o contorno da seleção da grade continue visível.
             self.app.clicar(Layout.de(a).esquerda(80), y)
             a = self.app.tela()
             self.conferir(a)
-            for _ in range(6):
-                if linha_ativa(a) == y:
-                    break
-                time.sleep(0.3)
+            exigir(linha_ativa(a) == y and codigo_f2(a) == anterior,
+                   'Não foi possível confirmar o registro antes de rolar a grade.')
+            self.app.tecla(40)
+            atual = None
+            for _ in range(7):
                 a = self.app.tela()
                 self.conferir(a)
-            exigir(linha_ativa(a) == y, 'Linha selecionada não confirmada visualmente.')
-        codigo, tipo = codigo_f2(a)
+                try:
+                    atual = codigo_f2(a)
+                except ValueError:
+                    atual = None
+                if atual is not None and atual != anterior and linha_ativa(a) == y:
+                    break
+                time.sleep(0.3)
+            exigir(atual is not None and atual != anterior and linha_ativa(a) == y, 'Seta de avanço não confirmou um novo movimento na linha esperada.')
+            codigo, tipo = atual
+        else:
+            if indice == 0 and linha_ativa(a) == y:
+                pass
+            else:
+                for tentativa in range(2):
+                    self.app.clicar(Layout.de(a).esquerda(80), y)
+                    for _ in range(4 if tentativa == 0 else 6):
+                        a = self.app.tela()
+                        self.conferir(a)
+                        if linha_ativa(a) == y:
+                            break
+                        time.sleep(0.3)
+                    if linha_ativa(a) == y:
+                        break
+                exigir(linha_ativa(a) == y, 'Linha selecionada não confirmada visualmente.')
+            codigo, tipo = codigo_f2(a)
         self.posicao = (indice, codigo, tipo)
         return a, y, codigo, tipo
 
-    def detalhe(self, registro, aba):
+    def _ler_uma_aba(self, aba, faturamento_esperado):
         a_atual = self.app.tela()
         l = Layout.de(a_atual)
         x = {'F4': 270, 'F7': 540, 'F8': 650}[aba]
         self.app.clicar(l.esquerda(x), l.baixo(714))
         a = self.app.tela()
         faturamento = faturamento_detalhe(a)
-        esperado = registro.faturamento if aba != 'F7' else ''
-        for _ in range(5):
-            if faturamento and (not esperado or faturamento == esperado):
+        for _ in range(8):
+            if faturamento and (not faturamento_esperado or faturamento == faturamento_esperado):
                 break
             time.sleep(0.3)
             a = self.app.tela()
             faturamento = faturamento_detalhe(a)
         exigir(faturamento, 'Identificador do faturamento não confirmado no detalhe.')
-        exigir(not esperado or faturamento == esperado, 'Identificador do detalhe mudou.')
+        exigir(not faturamento_esperado or faturamento == faturamento_esperado, 'Identificador do detalhe mudou.')
         _, imagem = self.app.amostra_aba(self.inicio, self.fim, self.total, faturamento, aba)
-        self.app.clicar(Layout.de(a).esquerda(45), Layout.de(a).baixo(714))
-        a = self.app.tela()
-        self.conferir(a)
-        codigo, tipo = codigo_f2(a)
-        exigir((codigo, tipo) == (registro.movimento.codigo, registro.movimento.tipo), 'Registro mudou no retorno de F2.')
         return faturamento, imagem, a
 
-    def executar(self, progresso=lambda msg: None, vendedores_confirmados=()):
+    def _voltar_f2(self, a_detalhe, codigo_esperado, tipo_esperado):
+        l = Layout.de(a_detalhe)
+        self.app.clicar(l.esquerda(45), l.baixo(714))
+        for _ in range(6):
+            a = self.app.tela()
+            try:
+                self.conferir(a)
+                atual = codigo_f2(a)
+                if atual == (codigo_esperado, tipo_esperado):
+                    return a
+            except ValueError:
+                pass
+            time.sleep(0.25)
+        a = self.app.tela()
+        self.conferir(a)
+        exigir(codigo_f2(a) == (codigo_esperado, tipo_esperado), 'Registro mudou no retorno de F2.')
+        return a
+
+    @staticmethod
+    def _erro_fatal(erro):
+        msg = str(erro)
+        return 'primeiro plano' in msg or 'Consulta interrompida' in msg or 'Sessão mudou' in msg
+
+    def detalhe(self, registro, aba):
+        esperado = registro.faturamento if aba != 'F7' else ''
+        faturamento, imagem, a = self._ler_uma_aba(aba, esperado)
+        a = self._voltar_f2(a, registro.movimento.codigo, registro.movimento.tipo)
+        return faturamento, imagem, a
+
+    def _visitar_candidato(self, registro, a_grade, coletar_detalhes):
+        """Lê F7 e, se precisar consultar F8/F4, captura tudo na mesma visita antes de voltar a F2."""
+        codigo, tipo = registro.movimento.codigo, registro.movimento.tipo
+        a_ultimo = a_grade
+        try:
+            fat, imagem_f7, a_ultimo = self._ler_uma_aba('F7', '')
+            self.faturamentos_confirmados[registro.indice] = fat
+            vendedor = ler(imagem_f7, Layout.de(imagem_f7).caixa((90, 239, 515, 675), vertical='estender')).strip()
+            status = classificar_vendedor(vendedor, self.vendedores)
+            if coletar_detalhes and status == 'CONSULTAR F8':
+                for aba, destino in (('F8', self.imagens_f8), ('F4', self.imagens_f4)):
+                    try:
+                        _, imagem_aba, a_ultimo = self._ler_uma_aba(aba, fat)
+                        destino[codigo] = imagem_aba
+                    except ValueError as erro:
+                        if self._erro_fatal(erro):
+                            raise
+                        self.erros_detalhes[(codigo, aba)] = str(erro)
+            classificado = RegistroGrade(
+                registro.indice,
+                registro.movimento,
+                fat,
+                vendedor,
+                status,
+                registro.fornecedor,
+                registro.pedido_f2,
+            )
+            a_retorno = self._voltar_f2(a_ultimo, codigo, tipo)
+            return classificado, None, a_retorno
+        except ValueError as erro:
+            if self._erro_fatal(erro):
+                raise
+            if a_ultimo is not a_grade:
+                try:
+                    a_grade = self._voltar_f2(a_ultimo, codigo, tipo)
+                except ValueError:
+                    pass
+            return registro, str(erro), a_grade
+
+    def executar(self, progresso=lambda msg: None, vendedores_confirmados=(), coletar_detalhes=False):
         self.vendedores.update(normalizar(v) for v in vendedores_confirmados if v and v.strip())
         candidatos = []
         pendencias = []
@@ -267,12 +396,32 @@ class Varredura:
         saidas = []
         self.movimentos_vistos.clear()
         self.faturamentos_confirmados.clear()
+        self.imagens_f8.clear()
+        self.imagens_f4.clear()
+        self.erros_detalhes.clear()
         try:
             inicio = datetime.strptime(self.inicio, '%d/%m/%Y').date()
             fim = datetime.strptime(self.fim, '%d/%m/%Y').date()
             a = self.inicio_grade()
             for indice in range(self.total):
                 progresso(f'Conferindo movimento {indice + 1} de {self.total}')
+                # Linhas brancas visíveis (exceto a última da janela, usada como âncora da rolagem)
+                # não precisam ser clicadas nem ter F2 lido. Linhas verdes que não são SYMA COMPUTADORES
+                # também não precisam ser clicadas.
+                if a is not None:
+                    vis = _linhas_visiveis(a)
+                    if indice < vis - 1:
+                        try:
+                            y_prev = Layout.de(a).linhas_grade[indice]
+                            cor_prev = cor_linha(a, y_prev)
+                            if cor_prev == 'branca':
+                                continue
+                            if cor_prev == 'verde':
+                                cli_prev = normalizar(ler(a, Layout.de(a).caixa((320, y_prev - 10, 680, y_prev + 10), vertical='real')))
+                                if cli_prev and 'SYMA COMPUTADORES' not in cli_prev and '9605' not in cli_prev:
+                                    continue
+                        except Exception:
+                            pass
                 a, y, codigo, tipo = self.selecionar(indice, a)
                 if codigo in vistos:
                     raise ValueError('Seleção repetida na grade; avanço não confirmado.')
@@ -282,6 +431,11 @@ class Varredura:
                 exigir(cor in ('branca', 'verde', 'roxa'), 'Cor da linha selecionada não confirmada.')
                 if cor == 'branca':
                     continue
+                cliente_linha_norm = ''
+                if cor == 'verde':
+                    cliente_linha_norm = normalizar(ler(ImageOps.autocontrast(a.crop(Layout.de(a).caixa((320, y - 10, 680, y + 10), vertical='real')).convert('L'))))
+                    if 'SYMA COMPUTADORES' not in cliente_linha_norm and '9605' not in cliente_linha_norm:
+                        continue
                 try:
                     dia = dia_grade(a, y)
                 except ValueError:
@@ -297,8 +451,10 @@ class Varredura:
                 exigir(trans, 'Transação do movimento não confirmada.')
                 cliente = ''
                 if tipo == 'S' and trans[1] == '359':
-                    cliente_texto = ler(ImageOps.autocontrast(a.crop(Layout.de(a).caixa((320, y - 10, 680, y + 10), vertical='real')).convert('L')))
-                    cliente = re.search(r'\b9605\b', cliente_texto)
+                    cliente = re.search(r'\b9605\b', cliente_linha_norm)
+                    if not cliente:
+                        cliente_texto = ler(ImageOps.autocontrast(a.crop(Layout.de(a).caixa((320, y - 10, 680, y + 10), vertical='real')).convert('L')))
+                        cliente = re.search(r'\b9605\b', cliente_texto)
                     exigir(cliente, 'Destinatário da saída 359 não confirmado na grade.')
                     cliente = '9605'
                 m = Movimento(codigo, dia, '07', tipo, True, trans[1], cliente, cor)
@@ -313,45 +469,33 @@ class Varredura:
                     saidas.append(registro)
                     continue
                 if compra_sc(trans[1]):
-                    fornecedor = re.match(r'\s*(\d+)\s*/', ler(a, Layout.de(a).caixa((320, y - 10, 680, y + 10), vertical='real')))
-                    candidatos.append(
-                        RegistroGrade(
-                            indice,
-                            m,
-                            registro.faturamento,
-                            fornecedor=fornecedor[1] if fornecedor else None,
-                            pedido_f2=pedido_f2(a),
-                        )
+                    fornecedor = re.match(r'\s*(\d{2,7})\s*(?:[/|\-]|$|\s+[A-Z])', ler(a, Layout.de(a).caixa((320, y - 10, 680, y + 10), vertical='real')).strip(), re.I)
+                    registro = RegistroGrade(
+                        indice,
+                        m,
+                        registro.faturamento,
+                        fornecedor=fornecedor[1] if fornecedor else None,
+                        pedido_f2=pedido_f2(a),
+                        total_fatura=total_fatura_grade(a, y),
                     )
+                    progresso(f'Conferindo vendedor e abas do movimento {codigo}…')
+                    classificado, erro_visita, a = self._visitar_candidato(registro, a, coletar_detalhes)
+                    if erro_visita:
+                        pendencias.append(erro_visita)
+                    candidatos.append(classificado)
             exigir(marco is not None, 'Nenhuma transferência com cotação confirmada no período.')
-            classificados = []
-            for numero, registro in enumerate(reversed(candidatos), 1):
-                progresso(f'Conferindo vendedor F7 {numero} de {len(candidatos)}')
-                try:
-                    imagem = self.abrir_aba(registro, 'F7')
-                    fat = faturamento_detalhe(imagem)
-                    exigir(fat, 'Identificador F7 não confirmado.')
-                    self.faturamentos_confirmados[registro.indice] = fat
-                    vendedor = ler(imagem, Layout.de(imagem).caixa((90, 239, 515, 675), vertical='estender')).strip()
-                    status = classificar_vendedor(vendedor, self.vendedores)
-                    classificados.append(
-                        RegistroGrade(
-                            registro.indice,
-                            registro.movimento,
-                            fat,
-                            vendedor,
-                            status,
-                            registro.fornecedor,
-                            registro.pedido_f2,
-                        )
-                    )
-                except ValueError as erro:
-                    pendencias.append(str(erro))
-                    classificados.append(registro)
-            candidatos = classificados
+            candidatos.reverse()
         except ValueError as erro:
             pendencias.append(str(erro))
-        return ResultadoVarredura(marco, tuple(candidatos), tuple(pendencias), tuple(saidas))
+        return ResultadoVarredura(
+            marco,
+            tuple(candidatos),
+            tuple(pendencias),
+            tuple(saidas),
+            tuple(self.imagens_f8.items()),
+            tuple(self.imagens_f4.items()),
+            tuple(self.erros_detalhes.items()),
+        )
 
     def mover_grade(self, a, atual, destino):
         passo = 1 if destino > atual else -1

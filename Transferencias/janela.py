@@ -1,5 +1,6 @@
 """Ajustes de DPI e maximização da janela do INTERSIG (via ctypes nativo)."""
 import ctypes
+import time
 from ctypes import wintypes
 
 SW_RESTORE = 9
@@ -50,5 +51,26 @@ def preparar_janela_intersig() -> bool:
         return False
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, SW_RESTORE)
+    pid_alvo = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_alvo))
+
+    def foco_no_intersig() -> bool:
+        fg = user32.GetForegroundWindow()
+        if not fg:
+            return False
+        if fg == hwnd:
+            return True
+        pid_fg = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(fg, ctypes.byref(pid_fg))
+        return bool(pid_alvo.value) and pid_fg.value == pid_alvo.value
+
+    if foco_no_intersig():
+        return True
     user32.SetForegroundWindow(hwnd)
-    return True
+    # O RemoteApp pode concluir a ativação de forma assíncrona ou ativar a
+    # janela modal filha (mesmo PID); o operador também pode clicar no Vendas.
+    for _ in range(80):
+        if foco_no_intersig():
+            return True
+        time.sleep(0.1)
+    return False

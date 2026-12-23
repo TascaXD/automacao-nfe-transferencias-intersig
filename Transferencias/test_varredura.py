@@ -3,6 +3,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 from varredura import codigo_f2, cor_linha, dia_grade, observacao_f2, linha_ativa, Varredura, RegistroGrade
 from triagem import Movimento
+from layout import Layout
 from datetime import date
 
 
@@ -72,6 +73,18 @@ class TestVarredura(unittest.TestCase):
                 scan.selecionar(15,'grade')
         app.tecla.assert_not_called()
 
+    def test_avanco_recoloca_foco_na_grade_antes_da_seta(self):
+        app = Mock()
+        scan = Varredura(app, '01/12/2026', '21/12/2026')
+        scan.conferir = Mock()
+        app.tela.side_effect = ['grade em foco', 'grade avançada']
+        y = list(Layout().linhas_grade)[-1]
+        with patch('varredura.linha_ativa', return_value=y), patch(
+            'varredura.codigo_f2', side_effect=[('123', 'E'), ('123', 'E'), ('124', 'S')]
+        ):
+            self.assertEqual(scan.selecionar(15, 'grade')[2:], ('124', 'S'))
+        self.assertEqual([chamada[0] for chamada in app.method_calls], ['clicar', 'tela', 'tecla', 'tela'])
+
     def test_subida_confirma_cada_movimento_previamente_lido(self):
         app=Mock()
         scan=Varredura(app,'01/12/2026','21/12/2026')
@@ -90,6 +103,61 @@ class TestVarredura(unittest.TestCase):
         self.assertEqual(linha_ativa(a),534)
         a.paste((0,0,0),(33,240+6,130,240+8))
         self.assertIsNone(linha_ativa(a))
+
+    def test_visita_unica_le_f7_f8_f4_antes_de_voltar_f2(self):
+        scan = Varredura(Mock(), '01/12/2026', '22/12/2026')
+        abas_lidas = []
+
+        def fake_ler_aba(aba, fat_esp):
+            abas_lidas.append((aba, fat_esp))
+            img = Image.new('RGB', (1301, 769), 'white')
+            return '5270', img, img
+
+        scan._ler_uma_aba = fake_ler_aba
+        scan._voltar_f2 = Mock(return_value='grade_retorno')
+        reg = RegistroGrade(2, Movimento('1527953', date(2026, 12, 20), '07', 'E', True, '357', cor='roxa'), '')
+        with patch('varredura.ler', return_value='986 1 SUSANA DAMACENO SCHUCK'):
+            classificado, erro, retorno = scan._visitar_candidato(reg, 'grade_ini', True)
+        self.assertIsNone(erro)
+        self.assertEqual(retorno, 'grade_retorno')
+        self.assertEqual(classificado.status, 'CONSULTAR F8')
+        self.assertEqual(classificado.faturamento, '5270')
+        self.assertEqual(abas_lidas, [('F7', ''), ('F8', '5270'), ('F4', '5270')])
+        scan._voltar_f2.assert_called_once()
+        self.assertIn('1527953', scan.imagens_f8)
+        self.assertIn('1527953', scan.imagens_f4)
+
+        abas_lidas.clear()
+        scan._voltar_f2.reset_mock()
+        reg_outro = RegistroGrade(3, Movimento('1527603', date(2026, 12, 19), '07', 'E', True, '357', cor='roxa'), '')
+        with patch('varredura.ler', return_value='896 1 LEONARDO PRADO BETTONI'):
+            classificado, erro, _ = scan._visitar_candidato(reg_outro, 'grade_ini', True)
+        self.assertIsNone(erro)
+        self.assertEqual(classificado.status, 'OUTRO RESPONSÁVEL')
+        self.assertEqual(abas_lidas, [('F7', '')])
+        scan._voltar_f2.assert_called_once()
+
+    def test_pula_linha_verde_que_nao_e_syma_computadores(self):
+        app = Mock()
+        scan = Varredura(app, '01/12/2026', '22/12/2026')
+        scan.total = 1
+        img = Image.new('RGB', (1301, 769), 'white')
+        scan.inicio_grade = Mock(return_value=img)
+        scan.selecionar = Mock(return_value=(img, 240, '9001', 'S'))
+        with patch('varredura.cor_linha', return_value='verde'), \
+             patch('varredura.ler', return_value='126321/FRIMESA COOPERATIVA CENTRAL-PR'), \
+             patch('varredura.dia_grade') as mock_dia:
+            res = scan.executar()
+        mock_dia.assert_not_called()
+        self.assertIsNone(res.marco)
+
+    def test_codigo_fornecedor_aceita_separadores_e_espaco(self):
+        from detalhes import codigo_fornecedor, fornecedor_confere
+        self.assertEqual(codigo_fornecedor('13457 / FUJIOKA'), '13457')
+        self.assertEqual(codigo_fornecedor('13457 | FUJIOKA'), '13457')
+        self.assertEqual(codigo_fornecedor('13457 FUJIOKA'), '13457')
+        self.assertTrue(fornecedor_confere('13457 FUJIOKA', '13457 / FUJIOKA ELETRO'))
+        self.assertFalse(fornecedor_confere('13457 FUJIOKA', '12934 GAZIN'))
 
 
 if __name__=='__main__': unittest.main()

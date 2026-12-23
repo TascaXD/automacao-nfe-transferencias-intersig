@@ -1,4 +1,5 @@
 """Consulta assistida do RemoteApp no layout SC. Somente filtros e navegação."""
+import ctypes
 import re
 import time
 from collections import Counter
@@ -92,7 +93,7 @@ def cor_indicativa(imagem, linha):
 
 
 class Remoto:
-    def __init__(self):
+    def __init__(self, *, permitir_modal=False):
         candidatas = [
             w for w in c.enum(0)
             if c.u.IsWindowVisible(w)
@@ -104,7 +105,8 @@ class Remoto:
         self.pid = c.pid(self.h)
         self.parar = False
         self.tamanho_capturado = None
-        self.tela()
+        if not permitir_modal:
+            self.tela()
 
     def outras(self):
         return [w for w in c.enum(0) if w != self.h and c.pid(w) == self.pid and c.u.IsWindowVisible(w)]
@@ -126,24 +128,34 @@ class Remoto:
             )
         )
 
-    def verificar(self, w):
+    def verificar(self, w, ignorar_extras=False):
         exigir(not self.parar, 'Consulta interrompida.')
         outras = self.outras()
-        if w == self.h and outras and all(self.dica_limite(j) for j in outras):
+        if w == self.h and outras:
             for _ in range(10):
                 time.sleep(0.3)
                 exigir(not self.parar, 'Consulta interrompida.')
                 outras = self.outras()
-                if not outras or not all(self.dica_limite(j) for j in outras):
+                if not outras:
                     break
-        exigir(
+        esperadas = [] if w == self.h else [w]
+        principal_ok = (
             c.u.IsWindowVisible(self.h)
             and not c.u.IsIconic(self.h)
             and c.pid(self.h) == self.pid
             and c.info(self.h)[1].startswith('INTERSIG Vendas')
-            and outras == ([] if w == self.h else [w]),
-            'Sessão mudou ou há diálogo aberto.',
         )
+        if not principal_ok:
+            raise ValueError('Sessão mudou ou há diálogo aberto.')
+        extras_ok = (w in outras) if ignorar_extras else (outras == esperadas)
+        if not extras_ok:
+            detalhes = []
+            for j in outras[:3]:
+                cls, tit = c.info(j)
+                rj = c.rect(j)
+                nome = (tit or cls).strip()
+                detalhes.append(f'{nome} ({rj.right - rj.left}x{rj.bottom - rj.top})')
+            raise ValueError(f'Sessão mudou ou há diálogo aberto: {"; ".join(detalhes)}.')
         r = c.rect(self.h)
         exigir(
             (r.right - r.left) >= 800 and (r.bottom - r.top) >= 600,
@@ -160,25 +172,21 @@ class Remoto:
         self.tamanho_capturado = imagem.size
         return imagem
 
-    def clicar(self, x, y, w=None):
+    def clicar(self, x, y, w=None, restaurar_cursor=False, ignorar_extras=False):
         w = w or self.h
-        self.verificar(w)
-        exigir(c.u.GetForegroundWindow() in (self.h,w), 'Mantenha o Vendas em primeiro plano.')
-        r=c.rect(w)
+        if ignorar_extras:
+            self.verificar(w, ignorar_extras=True)
+        else:
+            self.verificar(w)
+        r = c.rect(w)
         if w == self.h:
-            exigir((r.right-r.left, r.bottom-r.top) == self.tamanho_capturado,
+            exigir((r.right - r.left, r.bottom - r.top) == self.tamanho_capturado,
                    'A janela foi redimensionada após a leitura. Repita a consulta.')
-        exigir(0 <= x < r.right-r.left and 0 <= y < r.bottom-r.top, 'Clique fora da janela confirmada.')
-        ponto=c.t.POINT(r.left+int(x),r.top+int(y))
-        c.u.WindowFromPoint.argtypes=(c.t.POINT,)
-        c.u.WindowFromPoint.restype=c.t.HWND
-        c.u.GetAncestor.argtypes=(c.t.HWND,c.t.UINT)
-        c.u.GetAncestor.restype=c.t.HWND
-        alvo=c.u.WindowFromPoint(ponto)
-        exigir(alvo==w or c.u.GetAncestor(alvo,2)==w,'O ponto de clique está encoberto por outra janela.')
-        exigir(c.u.SetCursorPos(ponto.x,ponto.y),'Falha ao posicionar o mouse.')
-        c.u.mouse_event(2,0,0,0,0)
-        c.u.mouse_event(4,0,0,0,0)
+        exigir(0 <= x < r.right - r.left and 0 <= y < r.bottom - r.top, 'Clique fora da janela confirmada.')
+        lp = (int(y) << 16) | (int(x) & 0xFFFF)
+        exigir(c.u.PostMessageW(w, 0x0201, 0x0001, lp), 'Falha ao enviar clique à janela remota.')
+        time.sleep(0.03)
+        exigir(c.u.PostMessageW(w, 0x0202, 0, lp), 'Falha ao finalizar clique na janela remota.')
         time.sleep(0.42)
 
     def clicar_texto_em_faixa(self, a, termos, box):
@@ -227,6 +235,25 @@ class Remoto:
                 break
             time.sleep(0.2)
             janelas = self.outras()
+        if len(janelas) > 1:
+            # Ignora tooltips passageiros (ex.: dicas amarelas do RemoteApp abertas sobre ícones)
+            # escolhendo apenas a janela de menu que contém a opção procurada.
+            candidatas_menu = []
+            for j in janelas:
+                aj = c.capture(j)
+                if aj.width >= 480 or aj.height >= 500:
+                    continue
+                linhas_j = [
+                    l for l in c.positioned_lines(c.words(aj))
+                    if re.fullmatch(opcao, ' '.join(i['text'] for i in l), re.I)
+                ]
+                if len(linhas_j) == 1:
+                    candidatas_menu.append((j, aj, linhas_j[0]))
+            exigir(len(candidatas_menu) == 1, 'Menu inesperado.')
+            w, a, linha = candidatas_menu[0]
+            self.clicar(45, int(linha[0]['y'] / 2) + 4, w, ignorar_extras=True)
+            time.sleep(0.6)
+            return
         w = unico(janelas)
         a = c.capture(w)
         exigir(a.width < 480 and a.height < 500, 'Menu inesperado.')
@@ -238,23 +265,23 @@ class Remoto:
         time.sleep(0.6)
 
     def titulo(self):
-        a=self.tela()
-        t=ler(a,(0,0,min(a.width,820),24))
+        a = self.tela()
+        t = ler(a, (0, 0, min(a.width, 820), 24))
         exigir('INTERSIG Vendas' in t and 'FILIAL SC' in t, 'Confirme a filial SC.')
         return t
 
     def abrir(self, compra=False):
+        self.ativar()
         t = self.titulo()
         alvo = 'Pedidos de Compra' if compra else 'Gerenciador de faturamentos'
         if alvo not in t:
-            exigir(
-                t.endswith('FILIAL SC') or 'Gerenciador de faturamentos' in t or 'Pedidos de Compra' in t,
-                'Deixe o Vendas na tela inicial ou em consulta.',
-            )
             nome = 'Compra' if compra else 'Faturamento'
             a = self.tela()
             menu_y = Layout.de(a).topo(28)
-            w = unico(i for i in c.words(a.crop((0, menu_y, min(a.width, 900), Layout.de(a).topo(57)))) if i['text'] == nome)
+            palavras_menu = c.words(a.crop((0, menu_y, min(a.width, 900), Layout.de(a).topo(57))))
+            candidatas = [i for i in palavras_menu if i['text'] == nome]
+            exigir(candidatas, 'Barra de menu do Vendas não localizada. Feche diálogos abertos na Filial SC.')
+            w = unico(candidatas)
             self.escolher(
                 int(w['x'] / 2 + w['width'] / 4),
                 int(menu_y + w['y'] / 2 + w.get('h', w.get('height', 0)) / 4),
@@ -329,20 +356,26 @@ class Remoto:
         exigir('Empresa' in ler(a, Layout.de(a).caixa((0, 107, 400, 158))) and 'Entrada' in ler(a, l.caixa((975, 152, 1200, 201), horizontal='direita')), 'Filtros não reconhecidos.')
         if 'FILIAL SC' not in ler(a, Layout.de(a).caixa((13, 129, 141, 153))):
             self.escolher(l.esquerda(133), l.topo(144), r'07\s*/\s*FILIAL SC')
+            a = self.tela()
+            exigir('FILIAL SC' in ler(a, Layout.de(a).caixa((13, 129, 141, 153))), 'Não foi possível confirmar a Empresa 07 / FILIAL SC.')
         if not self.todos(self.tela()):
             self.escolher(l.direita(1088), l.topo(189), r'(?:TODOS|\(TODOS\))')
         for x, data in [(149, inicio), (284, fim)]:
             box = l.caixa((x - 4, 130, x + 86, 155))
             atual = ler(self.tela(), box)
             exigir(re.fullmatch(r'\d\d/\d\d/\d{4}', atual), 'Data não reconhecida.')
-            for dx, antes, depois in zip([43, 23, 3], atual.split('/')[::-1], data.split('/')[::-1]):
+            for dx, antes, depois in zip([49, 29, 11], atual.split('/')[::-1], data.split('/')[::-1]):
                 if antes != depois:
+                    a_chk = self.tela()
+                    exigir('FILIAL SC' in ler(a_chk, Layout.de(a_chk).caixa((13, 129, 141, 153))), 'Empresa mudou antes de preencher a data.')
                     self.clicar(l.esquerda(x + dx), l.topo(143))
                     for n in depois:
                         self.tecla(ord(n))
                     self.tecla(9)
                     time.sleep(0.3)
             exigir(ler(self.tela(), box) == data, 'Confira as datas do filtro.')
+            a_chk = self.tela()
+            exigir('FILIAL SC' in ler(a_chk, Layout.de(a_chk).caixa((13, 129, 141, 153))), 'Empresa mudou após preencher a data.')
         a = self.tela()
         exigir('FILIAL SC' in ler(a, Layout.de(a).caixa((13, 129, 141, 153))) and self.todos(a) and 'Limite' in ler(a, l.caixa((0, 549, 230, 583), vertical='baixo')), 'Filtro de SC não confirmado.')
         self.clicar(l.esquerda(502), l.topo(144))
@@ -412,7 +445,7 @@ class Remoto:
             self.clicar(Layout.de(a).esquerda(60), Layout.de(a).topo(100))
             time.sleep(0.6)
         if 'Situa' not in ler(self.tela(), Layout.de(a).caixa((0, 108, 260, 164))):
-            self.clicar(Layout.de(a).esquerda(875), Layout.de(a).topo(98))
+            self.clicar(Layout.de(a).esquerda(875), Layout.de(a).topo(98), restaurar_cursor=True)
             time.sleep(0.5)
 
     def pedido(self, n):
@@ -426,7 +459,7 @@ class Remoto:
             'Pesquisa de pedidos não confirmada.',
         )
         self.clicar(Layout.de(a).esquerda(355), Layout.de(a).topo(98))
-        for _ in range(10):
+        for _ in range(12):
             self.tecla(8)
         for k in n:
             self.tecla(ord(k))

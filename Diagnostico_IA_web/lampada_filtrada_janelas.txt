@@ -1,0 +1,1 @@
+[(1968486, ('RAIL_WINDOW', 'INTERSIG Vendas (Client/Server) v.25.10.14 (RDCB01.ad.syma.com.br)'), 1301, 769)]

@@ -13,6 +13,7 @@ class Busca:
     relatorio: str
     resumo: str
     candidatos: tuple = ()
+    total_nfs_esperado: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,9 @@ def apresentar(resultado, varredura, registros, detalhes_pendentes):
     recebidos = defaultdict(Decimal)
     referencias = set()
     candidatos = []
+    total_nfs = Decimal(0)
+    tem_nf_confirmada = False
+    nf_sem_total = False
     for entrada in resultado.entradas:
         registro = registros[entrada.codigo]
         linhas.append(f'\nNF {registro.faturamento} | Código {entrada.codigo} | {entrada.status} | Vendedor: {entrada.vendedor or "não confirmado"}')
@@ -47,6 +51,13 @@ def apresentar(resultado, varredura, registros, detalhes_pendentes):
             linhas.append('Pedidos em F8: ' + ', '.join(entrada.pedidos))
         for compra in entrada.observacoes:
             linhas.append(f'Pedido {compra.numero} | Observações: ' + ' / '.join(compra.observacoes))
+        if entrada.status == 'CONFIRMADO':
+            tem_nf_confirmada = True
+            total_fat = getattr(registro, 'total_fatura', None)
+            if total_fat is not None:
+                total_nfs += Decimal(str(total_fat))
+            else:
+                nf_sem_total = True
         for item in entrada.itens:
             quantidade_lida = item.quantidade if item.quantidade is not None else 'ilegível'
             linhas.append(f'Referência {entrada.codigo}/{item.item} | SKU {item.sku} | Recebido {quantidade_lida}')
@@ -75,7 +86,11 @@ def apresentar(resultado, varredura, registros, detalhes_pendentes):
     if recebidos:
         linhas.append('\nQuantidades recebidas identificadas (inclui itens aguardando revisão):')
         linhas.extend(f'SKU {sku}: {formatar(qtd)}' for sku,qtd in sorted(recebidos.items()))
-    return Busca(resultado.compras, '\n'.join(linhas), resumo, tuple(candidatos))
+    total_nfs_esperado = total_nfs.quantize(Decimal('0.01')) if (tem_nf_confirmada and not nf_sem_total) else None
+    if tem_nf_confirmada and nf_sem_total:
+        resumo += ' | Resultado parcial: valor total da NF de compra não confirmado.'
+        linhas.append('\nRevisar: Total Fatura da NF de compra não confirmado na grade do Gerenciador.')
+    return Busca(resultado.compras, '\n'.join(linhas), resumo, tuple(candidatos), total_nfs_esperado)
 
 
 def buscar(app, inicio, fim, *, progresso=lambda _: None, interrompido=lambda: False,
@@ -85,37 +100,47 @@ def buscar(app, inicio, fim, *, progresso=lambda _: None, interrompido=lambda: F
     import detalhes
 
     motor = Varredura(app, inicio, fim, vendedores_confirmados=vendedores_confirmados)
-    varredura = motor.executar(progresso=progresso)
+    varredura = motor.executar(progresso=progresso, coletar_detalhes=True)
     registros = {r.movimento.codigo: r for r in varredura.candidatos}
     triagem = tuple((r.movimento, r.vendedor, r.status if varredura.marco else 'REVISAR')
                     for r in varredura.candidatos)
+    imagens_f8 = dict(getattr(varredura, 'detalhes_f8', ()) or ())
+    imagens_f4 = dict(getattr(varredura, 'detalhes_f4', ()) or ())
+    erros_detalhes = dict(getattr(varredura, 'erros_detalhes', ()) or ())
     f8, f4 = {}, {}
     pendencias = defaultdict(list)
 
     def parado():
         return interrompido() or app.parar
 
-    def ler_detalhe(registro, aba, leitor):
+    def ler_detalhe(registro, aba, leitor, cache):
         if parado():
             raise ValueError('Consulta interrompida.')
+        codigo = registro.movimento.codigo
+        if (codigo, aba) in erros_detalhes:
+            pendencias[codigo].append(f'{aba}: {erros_detalhes[(codigo, aba)]}')
+            return None
         try:
-            imagem = motor.abrir_aba(registro, aba)
+            if codigo in cache:
+                imagem = cache[codigo]
+            else:
+                imagem = motor.abrir_aba(registro, aba)
             l = leitor(imagem, registro.faturamento)
-            pendencias[registro.movimento.codigo].extend(f'{aba}: {p}' for p in l.pendencias)
+            pendencias[codigo].extend(f'{aba}: {p}' for p in l.pendencias)
             return l
         except ValueError as erro:
-            pendencias[registro.movimento.codigo].append(f'{aba}: {erro}')
+            pendencias[codigo].append(f'{aba}: {erro}')
             return None
 
-    # Ler as abas de faturamento antes de trocar para o módulo Compra.
+    # Reaproveita F8/F4 capturados na passada única; só navega se não vierem no cache.
     for pos, r in enumerate(varredura.candidatos, 1):
         if parado():
             break
         if varredura.marco is None or r.status != 'CONSULTAR F8':
             continue
         progresso(f'Lendo pedidos e produtos de {pos}/{len(registros)}…')
-        f8[r.movimento.codigo] = ler_detalhe(r, 'F8', detalhes.ler_f8)
-        f4[r.movimento.codigo] = ler_detalhe(r, 'F4', detalhes.ler_f4)
+        f8[r.movimento.codigo] = ler_detalhe(r, 'F8', detalhes.ler_f8, imagens_f8)
+        f4[r.movimento.codigo] = ler_detalhe(r, 'F4', detalhes.ler_f4, imagens_f4)
 
     def vinculos(m):
         l = f8.get(m.codigo)
@@ -139,7 +164,15 @@ def buscar(app, inicio, fim, *, progresso=lambda _: None, interrompido=lambda: F
 
     def itens(m):
         l = f4.get(m.codigo)
-        return ItensEntrada(m.codigo, tuple(ItemRecebido(i.item, i.sku, i.quantidade) for i in l.itens), l.completo) if l else None
+        return (
+            ItensEntrada(
+                m.codigo,
+                tuple(ItemRecebido(i.item, i.sku, i.quantidade, i.valor_unitario, i.total) for i in l.itens),
+                l.completo,
+            )
+            if l
+            else None
+        )
 
     compras_abertas = False
 
@@ -164,7 +197,12 @@ def buscar(app, inicio, fim, *, progresso=lambda _: None, interrompido=lambda: F
             _, recorte = app.pedido(numero)
         except ValueError as erro:
             pendencias[m.codigo].append(f'Compra: {erro}')
-            compras_abertas=False
+            try:
+                titulo_atual = app.titulo()
+            except Exception:
+                titulo_atual = ''
+            if 'Pedidos de Compra' not in titulo_atual:
+                compras_abertas = False
             return None
         if recorte is None:
             pendencias[m.codigo].append('Compra: resultado único não confirmado.')

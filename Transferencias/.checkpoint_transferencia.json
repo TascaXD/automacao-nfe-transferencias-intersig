@@ -1,0 +1,18 @@
+{
+  "inicio": "01/12/2026",
+  "fim": "23/12/2026",
+  "busca_resumo": "OK",
+  "busca_relatorio": "Rel",
+  "ids_manuais": [
+    1
+  ],
+  "total_nfs_esperado": null,
+  "itens": [
+    {
+      "sku": "44946",
+      "quantidade": "1",
+      "verificar_custo": false,
+      "custo_esperado": null
+    }
+  ]
+}

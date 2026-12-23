@@ -5,7 +5,7 @@ import sqlite3
 from collections import defaultdict
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -42,6 +42,15 @@ class Solicitacao:
     quantidade: Decimal
     observacao: str
     data: str
+
+
+@dataclass(frozen=True)
+class Lote:
+    id: int
+    criado_em: str
+    numero_orcamento: str
+    periodo: str
+    itens: tuple[Solicitacao, ...]
 
 
 @dataclass(frozen=True)
@@ -106,17 +115,30 @@ class Solicitacoes:
         )
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('''CREATE TABLE IF NOT EXISTS lotes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                criado_em TEXT NOT NULL,
+                numero_orcamento TEXT NOT NULL DEFAULT '',
+                periodo TEXT NOT NULL DEFAULT ''
+            )''')
             db.execute('''CREATE TABLE IF NOT EXISTS solicitacoes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 sku TEXT NOT NULL,
                 quantidade TEXT NOT NULL,
                 observacao TEXT NOT NULL,
-                data TEXT NOT NULL
+                data TEXT NOT NULL,
+                lote_id INTEGER
             )''')
+            colunas = {row[1] for row in db.execute('PRAGMA table_info(solicitacoes)')}
+            if 'lote_id' not in colunas:
+                db.execute('ALTER TABLE solicitacoes ADD COLUMN lote_id INTEGER')
 
     def list(self):
         with closing(sqlite3.connect(self.path)) as db:
-            rows = db.execute('SELECT id, sku, quantidade, observacao, data FROM solicitacoes ORDER BY id')
+            rows = db.execute(
+                'SELECT id, sku, quantidade, observacao, data FROM solicitacoes '
+                'WHERE lote_id IS NULL ORDER BY id'
+            )
             return [Solicitacao(i, sku, Decimal(q), obs, dia) for i, sku, q, obs, dia in rows]
 
     def add(self, sku, qtd, observacao=''):
@@ -137,3 +159,60 @@ class Solicitacoes:
         with closing(sqlite3.connect(self.path)) as db, db:
             if db.execute('DELETE FROM solicitacoes WHERE id=?', (id,)).rowcount != 1:
                 raise ValueError('Solicitação não encontrada. Atualize a lista.')
+
+    def arquivar_em_lote(self, ids, numero_orcamento='', periodo=''):
+        ids_unicos = tuple(dict.fromkeys(int(i) for i in ids))
+        if not ids_unicos:
+            return None
+        placeholders = ','.join('?' for _ in ids_unicos)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            encontrados = db.execute(
+                f'SELECT id FROM solicitacoes WHERE lote_id IS NULL AND id IN ({placeholders})',
+                ids_unicos,
+            ).fetchall()
+            if not encontrados:
+                return None
+            ids_validos = tuple(row[0] for row in encontrados)
+            ph_validos = ','.join('?' for _ in ids_validos)
+            criado_em = datetime.now().strftime('%d/%m/%Y %H:%M')
+            cursor = db.execute(
+                'INSERT INTO lotes (criado_em, numero_orcamento, periodo) VALUES (?, ?, ?)',
+                (criado_em, str(numero_orcamento or '').strip(), str(periodo or '').strip()),
+            )
+            lote_id = cursor.lastrowid
+            db.execute(
+                f'UPDATE solicitacoes SET lote_id=? WHERE id IN ({ph_validos})',
+                (lote_id, *ids_validos),
+            )
+            return lote_id
+
+    def listar_lotes(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            lotes_rows = db.execute(
+                'SELECT id, criado_em, numero_orcamento, periodo FROM lotes ORDER BY id DESC'
+            ).fetchall()
+            itens_por_lote = defaultdict(list)
+            itens_rows = db.execute(
+                'SELECT lote_id, id, sku, quantidade, observacao, data FROM solicitacoes '
+                'WHERE lote_id IS NOT NULL ORDER BY id'
+            ).fetchall()
+            for lote_id, i, sku, q, obs, dia in itens_rows:
+                itens_por_lote[lote_id].append(Solicitacao(i, sku, Decimal(q), obs, dia))
+            return [
+                Lote(lote_id, criado_em, numero, periodo, tuple(itens_por_lote[lote_id]))
+                for lote_id, criado_em, numero, periodo in lotes_rows
+            ]
+
+    def restaurar_lote(self, lote_id):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            if db.execute('SELECT 1 FROM lotes WHERE id=?', (lote_id,)).fetchone() is None:
+                raise ValueError('Lote não encontrado. Atualize a lista.')
+            db.execute('UPDATE solicitacoes SET lote_id=NULL WHERE lote_id=?', (lote_id,))
+            db.execute('DELETE FROM lotes WHERE id=?', (lote_id,))
+
+    def excluir_lote(self, lote_id):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            if db.execute('SELECT 1 FROM lotes WHERE id=?', (lote_id,)).fetchone() is None:
+                raise ValueError('Lote não encontrado. Atualize a lista.')
+            db.execute('DELETE FROM solicitacoes WHERE lote_id=?', (lote_id,))
+            db.execute('DELETE FROM lotes WHERE id=?', (lote_id,))

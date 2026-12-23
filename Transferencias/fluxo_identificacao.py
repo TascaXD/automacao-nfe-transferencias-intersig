@@ -28,6 +28,8 @@ class ItemRecebido:
     item: str
     sku: str
     quantidade: object
+    valor_unitario: object = None
+    total: object = None
 
 
 @dataclass(frozen=True)
@@ -193,8 +195,15 @@ def _entrada(m, vendedor, status, ler_f8, ler_compra, ler_f4, interrompido):
         if pendencias:
             return resultado('REVISAR')
         verificar_interrupcao()
-        compras.extend(CompraConfirmada(validar_sku(item.sku), quantidade(item.quantidade),
-                                        f'{m.codigo}/{item.item}') for item in itens)
+        compras.extend(
+            CompraConfirmada(
+                validar_sku(item.sku),
+                quantidade(item.quantidade),
+                f'{m.codigo}/{item.item}',
+                quantidade(item.valor_unitario, casas=6) if item.valor_unitario is not None else None,
+            )
+            for item in itens
+        )
     except ValueError as erro:
         return revisar(f'{etapa}: {erro}')
     return resultado('REVISAR' if pendencias else 'CONFIRMADO')
