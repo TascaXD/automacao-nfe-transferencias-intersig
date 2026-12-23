@@ -2,6 +2,10 @@
 
 Conjunto de scripts e painéis locais em PowerShell, C# e Python para reduzir trabalho manual com leitura/preenchimento de números de série de NF-e e conferência de transferências XML no ERP INTERSIG.
 
+## Prévia
+
+![Transferências SC → Matriz — Solicitações manuais](docs/screenshots/transferencias-solicitacoes.png)
+
 ## O que tem neste projeto
 - **Seriais de NF-e:** `Abrir Seriais.cmd`, `Seriais.ps1`, `Ler-Nfe.ps1`, `Preencher-Intersig.ps1`, `IntersigSeriesPilot.cs`, `Testar-Seriais.ps1`.
 - **Diagnóstico:** `Diagnosticar Intersig.cmd`, `Diagnosticar-Intersig.ps1`.
